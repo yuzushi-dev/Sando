@@ -13,6 +13,29 @@ import { callMcpTool } from '../../../plugins/sando/lib/mcp-tools.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-artifacts-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
 function artifact(content) {
   const digest = createHash('sha256').update(content).digest('hex');
   return {
@@ -125,7 +148,7 @@ test('persistArtifact rejects an existing hardlink before chmodding its shared i
   }
 });
 
-test('persistArtifact rejects an existing FIFO without blocking', () => {
+test('persistArtifact rejects an existing FIFO without blocking', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-artifacts-fifo-'));
   try {
     const value = artifact('fifo fixture');
@@ -143,12 +166,11 @@ test('persistArtifact rejects an existing FIFO without blocking', () => {
       });
     `], {
       cwd: ROOT,
-      env: {
-        ...process.env,
+      env: isolatedEnv(t, {
         SANDO_FIXTURE_ROOT: cwd,
         SANDO_FIXTURE_CONTENT: value.content,
         SANDO_FIXTURE_DIGEST: value.sourceDigest.slice('sha256:'.length),
-      },
+      }),
       timeout: 1500,
     });
     assert.equal(result.error, undefined, `FIFO persistence timed out: ${result.error?.message}`);
@@ -173,12 +195,13 @@ test('persistArtifact reuses a regular existing artifact without changing its co
   }
 });
 
-test('hook entrypoints reject an existing artifact symlink without chmodding its target', () => {
+test('hook entrypoints reject an existing artifact symlink without chmodding its target', (t) => {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-hook-artifact-symlink-'));
   const cwd = path.join(fixture, 'workspace');
   const outside = path.join(fixture, 'outside.txt');
   const output = 'hook fixture '.repeat(1_000);
   const policy = normalizePolicy({ mode: 'apply', maxInlineBytes: 64, maxArtifactBytes: 1_048_576 });
+  const env = isolatedEnv(t, { SANDO_POLICY: JSON.stringify(policy) });
   try {
     fs.mkdirSync(cwd, { mode: 0o700 });
     const optimization = optimizeToolOutput({ toolName: 'Bash', output, cwd, policy });
@@ -199,7 +222,7 @@ test('hook entrypoints reject an existing artifact symlink without chmodding its
         runHookCli({ host: 'claude', env: process.env });
       `], {
         cwd: ROOT,
-        env: { ...process.env, SANDO_POLICY: JSON.stringify(policy) },
+        env,
         input,
         timeout: 1_500,
       });
@@ -216,32 +239,34 @@ test('hook entrypoints reject an existing artifact symlink without chmodding its
 test('MCP artifact recovery keeps the session handle contract', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-mcp-artifact-contract-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const env = isolatedEnv(t);
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), `first\nsecond\nthird\n${'x'.repeat(300)}`);
   const prepared = callMcpTool('sando_read', {
     path: 'fixture.txt', cwd, policy: { maxInlineBytes: 64, maxArtifactBytes: 256 },
-  });
+  }, env);
   const ref = prepared.artifact.ref;
-  assert.equal(callMcpTool('sando_artifact_get', { ref, startByte: 0, endByte: 5 }).content, 'first');
-  assert.equal(callMcpTool('sando_artifact_get', { ref, startLine: 2, endLine: 2 }).content, 'second');
-  assert.throws(() => callMcpTool('sando_artifact_get', { ref, startByte: 0, startLine: 1 }), /ambiguous/i);
-  assert.throws(() => callMcpTool('sando_artifact_get', { ref, maxBytes: 0 }), /maxBytes/i);
-  assert.throws(() => callMcpTool('sando_artifact_get', { ref: '/tmp/.sando/sando/artifacts/file.txt' }), /invalid/i);
+  assert.equal(callMcpTool('sando_artifact_get', { ref, startByte: 0, endByte: 5 }, env).content, 'first');
+  assert.equal(callMcpTool('sando_artifact_get', { ref, startLine: 2, endLine: 2 }, env).content, 'second');
+  assert.throws(() => callMcpTool('sando_artifact_get', { ref, startByte: 0, startLine: 1 }, env), /ambiguous/i);
+  assert.throws(() => callMcpTool('sando_artifact_get', { ref, maxBytes: 0 }, env), /maxBytes/i);
+  assert.throws(() => callMcpTool('sando_artifact_get', { ref: '/tmp/.sando/sando/artifacts/file.txt' }, env), /invalid/i);
   fs.mkdirSync(path.join(cwd, '.sando', 'sando', 'artifacts'), { recursive: true, mode: 0o700 });
-  assert.throws(() => callMcpTool('sando_artifact_get', { ref: 'sando:sha256:0123456789abcdef' }, {}, cwd), /artifact handle is unavailable/i);
+  assert.throws(() => callMcpTool('sando_artifact_get', { ref: 'sando:sha256:0123456789abcdef' }, env, cwd), /artifact handle is unavailable/i);
 });
 
 test('standalone plugin artifact recovery discloses uncertainty in text and JSON', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-plugin-artifact-view-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const env = isolatedEnv(t);
   const value = artifact('historical artifact');
   persistArtifact(cwd, value);
   const launcher = path.resolve(ROOT, 'plugins/sando/bin/sando');
 
-  const textResult = spawnSync(launcher, ['artifact', 'get', '--root', cwd, '--ref', value.ref], { encoding: 'utf8' });
+  const textResult = spawnSync(launcher, ['artifact', 'get', '--root', cwd, '--ref', value.ref], { encoding: 'utf8', env });
   assert.equal(textResult.status, 0, textResult.stderr);
   assert.match(textResult.stdout, /\[sando\] artifact view; source-file sanitization is not certified\n$/);
 
-  const jsonResult = spawnSync(launcher, ['artifact', 'get', '--root', cwd, '--ref', value.ref, '--json'], { encoding: 'utf8' });
+  const jsonResult = spawnSync(launcher, ['artifact', 'get', '--root', cwd, '--ref', value.ref, '--json'], { encoding: 'utf8', env });
   assert.equal(jsonResult.status, 0, jsonResult.stderr);
   const report = JSON.parse(jsonResult.stdout);
   assert.equal(report.content, value.content);
@@ -251,6 +276,7 @@ test('standalone plugin artifact recovery discloses uncertainty in text and JSON
 test('G5: sando_read routes by source class, not by the default budget', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-plugin-source-class-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const env = isolatedEnv(t);
   const line = `${'x'.repeat(120)}\n`;
   const bulk = line.repeat(600);
   fs.writeFileSync(path.join(cwd, 'sample.log'), bulk);
@@ -259,12 +285,12 @@ test('G5: sando_read routes by source class, not by the default budget', (t) => 
   // A .log is `bulk` (4 KB), not the 32 KB `source` fallback: the routing gates exercise
   // optimizeToolOutput directly, so only an end-to-end read catches a tool that forgets to
   // forward the path to the classifier.
-  const log = callMcpTool('sando_read', { path: 'sample.log', cwd });
+  const log = callMcpTool('sando_read', { path: 'sample.log', cwd }, env);
   assert.ok(log.inline.length <= 4 * 1024, `bulk inline ${log.inline.length} exceeds the 4 KB cap`);
   assert.match(log.inline, /\[middle elided\]/);
 
   // ...and a source file under 32 KB still arrives whole.
-  const source = callMcpTool('sando_read', { path: 'sample.mjs', cwd });
+  const source = callMcpTool('sando_read', { path: 'sample.mjs', cwd }, env);
   assert.equal(source.inline.includes('[middle elided]'), false);
   assert.ok(source.inline.length > 4 * 1024);
 });

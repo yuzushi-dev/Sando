@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const allowed = /^(LICENSE|README\.md|index\.mjs|package\.json|src\/[a-z0-9-]+\.mjs|pricing\/[a-z0-9.-]+\.json)$/;
+const allowed = /^(LICENSE|README\.md|index\.mjs|proxy\.mjs|bin\/sando-proxy|package\.json|src\/[a-z0-9-]+\.mjs|pricing\/[a-z0-9.-]+\.json)$/;
 const forbidden = /(?:canary|instruction-plan|f2[-_])/i;
 
 export function validateNpmPack(pack) {

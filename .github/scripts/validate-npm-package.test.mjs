@@ -8,12 +8,14 @@ function packed(files, name = 'sandoichi') {
 
 test('accepts the public Sando npm package file allowlist', () => {
   assert.equal(validateNpmPack(packed([
-    'LICENSE', 'README.md', 'index.mjs', 'package.json', 'src/core.mjs', 'pricing/default.json',
-  ])), 6);
+    'LICENSE', 'README.md', 'index.mjs', 'proxy.mjs', 'bin/sando-proxy', 'package.json', 'src/core.mjs', 'pricing/default.json',
+  ])), 8);
 });
 
 test('rejects files outside the public package allowlist', () => {
   assert.throws(() => validateNpmPack(packed(['README.md', 'docs/internal.md'])), /Unexpected npm package files/);
+  assert.throws(() => validateNpmPack(packed(['README.md', 'gateway.mjs'])), /Unexpected npm package files/);
+  assert.throws(() => validateNpmPack(packed(['README.md', 'bin/sando'])), /Unexpected npm package files/);
 });
 
 test('rejects forbidden canary, instruction, and F2 files', () => {

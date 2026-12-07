@@ -28,10 +28,20 @@ test('standalone proxy rejects a relative archive root before listening', async 
 });
 
 test('bin/sando-proxy delegates to packages/sando/proxy.mjs', () => {
-  const result = spawnSync(fileURLToPath(new URL('../bin/sando-proxy', import.meta.url)), ['--help'], {
+  const launcher = fileURLToPath(new URL('../bin/sando-proxy', import.meta.url));
+  const help = spawnSync(launcher, ['--help'], {
     encoding: 'utf8',
     env: { PATH: process.env.PATH },
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Sando provider proxy/);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Sando provider proxy/);
+  assert.match(help.stdout, /SANDO_UPSTREAM_URL/);
+  assert.match(help.stdout, /SANDO_TYPESAFE_SHADOW/);
+
+  const missing = spawnSync(launcher, [], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, SANDO_UPSTREAM_URL: '' },
+  });
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /SANDO_UPSTREAM_URL/);
 });

@@ -17,8 +17,13 @@
   "exports": {
     ".": "./index.mjs"
   },
+  "bin": {
+    "sando-proxy": "bin/sando-proxy"
+  },
   "files": [
     "index.mjs",
+    "proxy.mjs",
+    "bin/sando-proxy",
     "src",
     "pricing"
   ],

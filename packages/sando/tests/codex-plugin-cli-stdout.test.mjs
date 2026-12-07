@@ -13,8 +13,31 @@ function workspace(t) {
   return root;
 }
 
-function runCli(args, cwd) {
-  return spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', env: { ...process.env, SANDO_MODE: 'apply' } });
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-cli-stdout-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
+function runCli(t, args, cwd) {
+  return spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', env: isolatedEnv(t, { SANDO_MODE: 'apply' }) });
 }
 
 // `cat f` is rewritten to `sando read -- f` on Codex, so stdout is read as the file's own
@@ -25,7 +48,7 @@ test('read keeps the artifact disclosure off the first line and on the last', (t
   const lines = Array.from({ length: 4000 }, (_, index) => `line-${index}`);
   fs.writeFileSync(path.join(root, 'big.txt'), `${lines.join('\n')}\n`);
 
-  const result = runCli(['read', '--', 'big.txt'], root);
+  const result = runCli(t, ['read', '--', 'big.txt'], root);
   assert.equal(result.status, 0, result.stderr);
   const out = result.stdout.split('\n');
   assert.equal(out[0], 'line-0');
@@ -41,7 +64,7 @@ test('read without an artifact leaves stdout free of disclosure', (t) => {
   const root = workspace(t);
   fs.writeFileSync(path.join(root, 'small.txt'), 'only-line\n');
 
-  const result = runCli(['read', '--', 'small.txt'], root);
+  const result = runCli(t, ['read', '--', 'small.txt'], root);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.split('\n')[0], 'only-line');
   assert.doesNotMatch(result.stdout, /\[sando\] artifact /);

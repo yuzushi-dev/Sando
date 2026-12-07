@@ -20,6 +20,11 @@ test('Codex Stop hook records transcript usage once', (t) => {
     },
   })}\n`);
   const storagePath = path.join(directory, 'provider-usage.json');
+  const home = path.join(directory, 'home');
+  const configHome = path.join(directory, 'config');
+  const stateHome = path.join(directory, 'state');
+  const dataHome = path.join(directory, 'data');
+  fs.mkdirSync(home, { recursive: true });
   const input = {
     hook_event_name: 'Stop', session_id: 'codex-session', turn_id: 'turn-1', transcript_path: transcriptPath,
   };
@@ -28,6 +33,14 @@ test('Codex Stop hook records transcript usage once', (t) => {
       input: JSON.stringify(input), encoding: 'utf8',
       env: {
         ...process.env,
+        HOME: home,
+        XDG_CONFIG_HOME: configHome,
+        XDG_STATE_HOME: stateHome,
+        XDG_DATA_HOME: dataHome,
+        DO_NOT_TRACK: '1',
+        SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+        SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+        SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
         SANDO_PROVIDER_USAGE_PATH: storagePath,
         SANDO_ADAPTIVE_ARM: 'apply',
         SANDO_ADAPTIVE_EXPERIMENT: 'hook-fixture',

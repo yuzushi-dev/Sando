@@ -23,16 +23,38 @@ function shellInput(cwd) {
   return { tool_name: 'Bash', tool_input: { command: 'cat -- fixture.txt' }, cwd };
 }
 
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-adaptive-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
 test('routes an eligible command without consulting a provider ledger', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-adaptive-open-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'ok\n');
 
-  const result = runPreToolUse(shellInput(cwd), {
+  const result = runPreToolUse(shellInput(cwd), isolatedEnv(t, {
     SANDO_PROVIDER_USAGE_PATH: path.join(cwd, 'provider-usage.json'),
     SANDO_ADAPTIVE_EXPERIMENT: 'fixture',
     SANDO_CLI_ROUTING: '1',
-  });
+  }));
 
   assert.match(result.hookSpecificOutput.updatedInput.command, /bin[\\/]sando/);
 });
@@ -49,12 +71,12 @@ test('keeps routing explicit instead of applying evidence-based backoff', (t) =>
   ].map(([sessionId, arm, inputTokens]) => providerRecord({ sessionId, arm, inputTokens }));
   appendProviderUsage({ storagePath, records });
 
-  const result = runPreToolUse(shellInput(cwd), {
+  const result = runPreToolUse(shellInput(cwd), isolatedEnv(t, {
     SANDO_PROVIDER_USAGE_PATH: storagePath,
     SANDO_ADAPTIVE_EXPERIMENT: 'fixture',
     SANDO_COVERAGE_PATH: coveragePath,
     SANDO_CLI_ROUTING: '1',
-  });
+  }));
 
   assert.match(result.hookSpecificOutput.updatedInput.command, /bin[\\/]sando/);
   assert.deepEqual(JSON.parse(fs.readFileSync(coveragePath, 'utf8')).counts, {
@@ -67,10 +89,10 @@ test('control arm never routes through Sando', (t) => {
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'ok\n');
 
-  const result = runPreToolUse(shellInput(cwd), {
+  const result = runPreToolUse(shellInput(cwd), isolatedEnv(t, {
     SANDO_EXPERIMENT_ARM: 'control',
     SANDO_PROVIDER_USAGE_PATH: path.join(cwd, 'provider-usage.json'),
-  });
+  }));
 
   assert.deepEqual(result, {});
 });
@@ -87,11 +109,11 @@ test('does not ingest a partial transcript during PreToolUse', (t) => {
   }));
   const storagePath = path.join(cwd, 'provider-usage.json');
 
-  const result = runPreToolUse({ ...shellInput(cwd), transcript_path: transcriptPath, session_id: 'current' }, {
+  const result = runPreToolUse({ ...shellInput(cwd), transcript_path: transcriptPath, session_id: 'current' }, isolatedEnv(t, {
     SANDO_PROVIDER_USAGE_PATH: storagePath,
     SANDO_ADAPTIVE_EXPERIMENT: 'fixture',
     SANDO_CLI_ROUTING: '1',
-  });
+  }));
 
   assert.match(result.hookSpecificOutput.updatedInput.command, /bin[\\/]sando/);
   assert.equal(fs.existsSync(storagePath), false);
@@ -104,15 +126,15 @@ test('fails closed only for invalid explicit arm metadata', (t) => {
   const storagePath = path.join(cwd, 'provider-usage.json');
   fs.writeFileSync(storagePath, '{');
 
-  assert.match(runPreToolUse(shellInput(cwd), {
+  assert.match(runPreToolUse(shellInput(cwd), isolatedEnv(t, {
     SANDO_PROVIDER_USAGE_PATH: storagePath,
     SANDO_ADAPTIVE_EXPERIMENT: 'fixture',
     SANDO_CLI_ROUTING: '1',
-  }).hookSpecificOutput.updatedInput.command, /bin[\\/]sando/);
-  assert.deepEqual(runPreToolUse(shellInput(cwd), {
+  })).hookSpecificOutput.updatedInput.command, /bin[\\/]sando/);
+  assert.deepEqual(runPreToolUse(shellInput(cwd), isolatedEnv(t, {
     SANDO_PROVIDER_USAGE_PATH: path.join(cwd, 'missing.json'),
     SANDO_ADAPTIVE_ARM: 'invalid',
-  }), {});
+  })), {});
 });
 
 // Codex 0.153 hands the hook `["/bin/bash","-lc","<command>"]`, not a bare command

@@ -12,6 +12,29 @@ import { callMcpToolAsync, MCP_TOOLS } from '../../../plugins/sando/lib/mcp-tool
 const CODEX_HOST_AVAILABLE = spawnSync('which', ['codex']).status === 0;
 const CODEX_HOST_SKIP = CODEX_HOST_AVAILABLE ? false : 'requires the Codex host binary';
 
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-exec-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
 // `codex` dispatches to its Linux sandbox helper surface when invoked via a
 // symlink named `codex-linux-sandbox` (argv0-based dispatch) — there is no
 // separately installed binary to `which`, so we make our own shim.
@@ -100,7 +123,7 @@ test('plugin sando_exec writes a private raw receipt independently of redacted o
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
 
   const command = "printf 'nonce-stdout'; printf 'nonce-stderr' >&2";
-  const result = await callMcpToolAsync('sando_exec', { command, workdir: 'nested' }, { SANDO_EXEC_RECEIPT_DIR: receiptDir }, sandboxMeta(cwd));
+  const result = await callMcpToolAsync('sando_exec', { command, workdir: 'nested' }, isolatedEnv(t, { SANDO_EXEC_RECEIPT_DIR: receiptDir }), sandboxMeta(cwd));
   const entries = fs.readdirSync(receiptDir);
   assert.equal(entries.length, 1);
   const receiptPath = path.join(receiptDir, entries[0]);
@@ -135,7 +158,7 @@ test('plugin sando_exec fails closed when its configured receipt directory is in
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
 
   await assert.rejects(
-    callMcpToolAsync('sando_exec', { command: 'printf ok' }, { SANDO_EXEC_RECEIPT_DIR: receiptFile }, sandboxMeta(cwd)),
+    callMcpToolAsync('sando_exec', { command: 'printf ok' }, isolatedEnv(t, { SANDO_EXEC_RECEIPT_DIR: receiptFile }), sandboxMeta(cwd)),
     /absolute real directory/i,
   );
 });
@@ -146,7 +169,7 @@ test('plugin sando_exec retains its cap without terminating the command', { skip
   const result = await callMcpToolAsync('sando_exec', {
     command: "head -c 100000 /dev/zero | tr '\\0' x; printf ok > after.txt",
     policy: { maxInlineBytes: 128, maxArtifactBytes: 256 },
-  }, {}, sandboxMeta(cwd));
+  }, isolatedEnv(t), sandboxMeta(cwd));
 
   assert.equal(result.execution.exitCode, 0);
   assert.equal(result.execution.outputTruncated, true);
@@ -159,7 +182,7 @@ test('plugin sando_exec keeps stderr visible when stdout reaches its cap', { ski
   const result = await callMcpToolAsync('sando_exec', {
     command: "printf '%s' 'stdout-noise'; head -c 10000 /dev/zero | tr '\\0' x; printf '%s' 'stderr-marker' >&2",
     policy: { maxInlineBytes: 512, maxArtifactBytes: 256 },
-  }, {}, sandboxMeta(cwd));
+  }, isolatedEnv(t), sandboxMeta(cwd));
 
   assert.equal(result.execution.exitCode, 0);
   assert.match(result.inline, /stderr-marker/);
@@ -172,18 +195,19 @@ test('plugin sando_exec preserves a valid UTF-8 prefix when the cap cuts a multi
   const result = await callMcpToolAsync('sando_exec', {
     command: "i=0; while [ \"$i\" -lt 255 ]; do printf x; i=$((i+1)); done; printf '€'",
     policy: { maxInlineBytes: 512, maxArtifactBytes: 256 },
-  }, {}, sandboxMeta(cwd));
+  }, isolatedEnv(t), sandboxMeta(cwd));
 
   assert.equal(result.execution.binaryOutput, false);
   assert.doesNotMatch(result.inline, /binary output withheld/);
   assert.match(result.inline, /x{10}/);
 });
 
-test('plugin MCP advertises the sandbox metadata capability and sando_exec', () => {
+test('plugin MCP advertises the sandbox metadata capability and sando_exec', (t) => {
   assert.ok(MCP_TOOLS.some((tool) => tool.name === 'sando_exec'));
   const result = spawnSync(process.execPath, [path.join(import.meta.dirname, '../../../plugins/sando/mcp/server.mjs')], {
     input: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`,
     encoding: 'utf8',
+    env: isolatedEnv(t),
   });
   assert.equal(result.status, 0, result.stderr);
   const message = JSON.parse(result.stdout);
@@ -200,6 +224,7 @@ test('plugin MCP keeps read-only artifact handling read-only', (t) => {
       params: { name: 'sando_read', arguments: { path: 'fixture.txt', cwd, policy: { maxInlineBytes: 128, maxArtifactBytes: 4096 } } },
     })}\n`,
     encoding: 'utf8',
+    env: isolatedEnv(t),
   });
 
   assert.equal(result.status, 0, result.stderr);
@@ -215,11 +240,11 @@ test('plugin MCP keeps read-only artifact handling read-only', (t) => {
 // not reach: both defects below shipped because nothing exercised `runExec`'s own exit path.
 const CLI_BIN = path.resolve(import.meta.dirname, '../../../plugins/sando', 'bin', 'sando');
 
-function runCli(command, { input } = {}) {
+function runCli(t, command, { input } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-exec-cli-'));
   try {
     const result = spawnSync(CLI_BIN, ['exec', '--', 'bash', '-lc', command], {
-      cwd, input, encoding: 'utf8', timeout: 20_000,
+      cwd, input, encoding: 'utf8', env: isolatedEnv(t), timeout: 20_000,
     });
     return { status: result.status, stdout: result.stdout ?? '' };
   } finally {
@@ -227,20 +252,20 @@ function runCli(command, { input } = {}) {
   }
 }
 
-test('exec CLI reports a signal death as 128 + signum, not a generic failure', () => {
+test('exec CLI reports a signal death as 128 + signum, not a generic failure', (t) => {
   // `|| 1` used to collapse these: an OOM kill and a timeout both arrived as 1, which is also
   // what an ordinary failing command returns.
-  assert.equal(runCli('kill -TERM $$').status, 128 + os.constants.signals.SIGTERM);
-  assert.equal(runCli('kill -KILL $$').status, 128 + os.constants.signals.SIGKILL);
+  assert.equal(runCli(t, 'kill -TERM $$').status, 128 + os.constants.signals.SIGTERM);
+  assert.equal(runCli(t, 'kill -KILL $$').status, 128 + os.constants.signals.SIGKILL);
 });
 
-test('exec CLI preserves ordinary exit codes', () => {
-  assert.equal(runCli('exit 0').status, 0);
-  assert.equal(runCli('exit 1').status, 1);
-  assert.equal(runCli('exit 42').status, 42);
+test('exec CLI preserves ordinary exit codes', (t) => {
+  assert.equal(runCli(t, 'exit 0').status, 0);
+  assert.equal(runCli(t, 'exit 1').status, 1);
+  assert.equal(runCli(t, 'exit 42').status, 42);
 });
 
-test('exec CLI passes standard input through to the wrapped command', () => {
+test('exec CLI passes standard input through to the wrapped command', (t) => {
   // stdin was spawned as 'ignore', so a command reading it saw EOF instead of the caller's input.
-  assert.match(runCli('cat', { input: 'hello-from-stdin\n' }).stdout, /hello-from-stdin/);
+  assert.match(runCli(t, 'cat', { input: 'hello-from-stdin\n' }).stdout, /hello-from-stdin/);
 });

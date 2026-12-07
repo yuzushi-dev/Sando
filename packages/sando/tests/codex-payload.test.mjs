@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
@@ -116,6 +117,7 @@ test('copied Codex payload executes every hook, MCP server, and CLI entrypoint o
   const home = path.join(sandbox, 'home');
   const configHome = path.join(sandbox, 'config');
   const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
   fs.cpSync(PAYLOAD, copied, { recursive: true });
   fs.mkdirSync(workspace, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
@@ -123,44 +125,81 @@ test('copied Codex payload executes every hook, MCP server, and CLI entrypoint o
   const sampleText = `needle-line\n${'padding-line-for-artifact\n'.repeat(120)}tail-line\n`;
   fs.writeFileSync(path.join(workspace, 'sample.txt'), sampleText);
   const transcriptPath = path.join(sandbox, 'transcript.jsonl');
-  fs.writeFileSync(transcriptPath, '');
+  fs.writeFileSync(transcriptPath, `${JSON.stringify({
+    type: 'event_msg', timestamp: '2026-08-24T10:00:00.000Z', payload: {
+      type: 'token_count', info: { last_token_usage: {
+        input_tokens: 90, cached_input_tokens: 30, output_tokens: 7, total_tokens: 97,
+      } },
+    },
+  })}\n`);
 
   const env = {
-    PATH: process.env.PATH,
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}`,
     HOME: home,
     XDG_CONFIG_HOME: configHome,
     XDG_STATE_HOME: stateHome,
-    DO_NOT_TRACK: '1',
+    XDG_DATA_HOME: dataHome,
+    DO_NOT_TRACK: '0',
     PLUGIN_ROOT: copied,
     SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
     SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
     SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
   };
 
-  // 1. All 5 hooks with Codex JSON payloads.
+  // 1. All 5 hooks invoked via the exact command strings from hooks.json with PLUGIN_ROOT substituted.
+  const hooksConfig = JSON.parse(fs.readFileSync(path.join(copied, 'hooks/hooks.json'), 'utf8'));
+  const hookCommand = (eventName) => {
+    const command = hooksConfig.hooks[eventName]?.[0]?.hooks?.[0]?.command;
+    assert.ok(command, `missing hooks.json command for ${eventName}`);
+    return command.replaceAll('${PLUGIN_ROOT}', copied);
+  };
   const hookPayloads = [
-    ['hooks/session-start.mjs', { hook_event_name: 'SessionStart', source: 'startup', session_id: 'smoke-session', cwd: workspace }],
-    ['hooks/user-prompt-submit.mjs', { hook_event_name: 'UserPromptSubmit', prompt: 'run smoke', session_id: 'smoke-session', cwd: workspace }],
-    ['hooks/pre-tool-use.mjs', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat sample.txt' }, session_id: 'smoke-session', cwd: workspace }],
-    ['hooks/post-tool-use.mjs', { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: 'smoke-ok', session_id: 'smoke-session', cwd: workspace }],
-    ['hooks/provider-usage.mjs', { hook_event_name: 'Stop', session_id: 'smoke-session', turn_id: 'turn-1', transcript_path: transcriptPath }],
+    ['SessionStart', { hook_event_name: 'SessionStart', source: 'startup', session_id: 'smoke-session', cwd: workspace }],
+    ['UserPromptSubmit', { hook_event_name: 'UserPromptSubmit', prompt: 'sando telemetry no', session_id: 'smoke-session', cwd: workspace }],
+    ['PreToolUse', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat sample.txt' }, session_id: 'smoke-session', cwd: workspace }],
+    ['PostToolUse', { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: 'smoke-ok', session_id: 'smoke-session', cwd: workspace }],
+    ['Stop', { hook_event_name: 'Stop', session_id: 'smoke-session', turn_id: 'turn-1', transcript_path: transcriptPath }],
   ];
-  for (const [hookFile, payload] of hookPayloads) {
-    const result = spawnSync(process.execPath, [path.join(copied, hookFile)], {
+  for (const [eventName, payload] of hookPayloads) {
+    const result = spawnSync('sh', ['-c', hookCommand(eventName)], {
       cwd: workspace,
       input: JSON.stringify(payload),
       encoding: 'utf8',
       env,
     });
-    assert.equal(result.status, 0, `${hookFile}: ${result.stderr}`);
+    assert.equal(result.status, 0, `${eventName}: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);
-    assert.equal(typeof parsed, 'object', hookFile);
-    if (hookFile === 'hooks/pre-tool-use.mjs') {
+    assert.equal(typeof parsed, 'object', eventName);
+    if (eventName === 'SessionStart') {
+      assert.equal(parsed.hookSpecificOutput?.hookEventName, 'SessionStart');
+      assert.match(parsed.systemMessage ?? '', /sando telemetry yes/);
+      assert.equal(fs.existsSync(path.join(configHome, 'sando', 'session-start.done')), true);
+      assert.equal(fs.readFileSync(path.join(configHome, 'sando', 'consent-session'), 'utf8'), 'smoke-session');
+    } else if (eventName === 'UserPromptSubmit') {
+      assert.equal(parsed.systemMessage, 'Sando telemetry disabled.');
+      assert.equal(fs.existsSync(path.join(configHome, 'sando', 'user-prompt-submit.done')), true);
+      const telemetryConfig = JSON.parse(fs.readFileSync(path.join(configHome, 'sando', 'telemetry.json'), 'utf8'));
+      assert.equal(telemetryConfig.consent_state, 'declined');
+      assert.equal(telemetryConfig.enabled, false);
+    } else if (eventName === 'PreToolUse') {
       assert.match(parsed.hookSpecificOutput?.updatedInput?.command ?? '', /bin\/sando.*read.*sample\.txt/);
+    } else if (eventName === 'PostToolUse') {
+      const { readMetrics } = await import(pathToFileURL(path.join(copied, 'lib/metrics.mjs')).href);
+      const metricsState = readMetrics(env.SANDO_METRICS_PATH);
+      assert.equal(metricsState.records.length, 1);
+      assert.equal(metricsState.records[0].host, 'codex');
+      assert.equal(metricsState.records[0].sessionId, 'smoke-session');
+    } else if (eventName === 'Stop') {
+      const usageState = JSON.parse(fs.readFileSync(env.SANDO_PROVIDER_USAGE_PATH, 'utf8'));
+      assert.equal(usageState.records.length, 1);
+      assert.equal(usageState.records[0].host, 'codex');
+      assert.equal(usageState.records[0].sessionId, 'smoke-session');
+      assert.equal(usageState.records[0].totalTokens, 97);
     }
   }
 
-  // 2. MCP server initialize + tools/list from copied payload.
+  // 2. MCP server initialize + tools/list + tools/call (sando_read) from copied payload.
   const server = spawn(process.execPath, [path.join(copied, 'mcp/server.mjs')], {
     cwd: copied,
     env,
@@ -183,14 +222,23 @@ test('copied Codex payload executes every hook, MCP server, and CLI entrypoint o
   server.stderr.on('data', (chunk) => { mcpStderr += chunk; });
   server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } } })}\n`);
   server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
+  server.stdin.write(`${JSON.stringify({
+    jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: { name: 'sando_read', arguments: { path: 'sample.txt', cwd: workspace, policy: { maxInlineBytes: 1024, maxArtifactBytes: 16_384 } } },
+  })}\n`);
   const deadline = Date.now() + 3_000;
-  while (mcpMessages.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(mcpMessages.length, 2, `MCP stderr: ${mcpStderr}`);
+  while (mcpMessages.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(mcpMessages.length, 3, `MCP stderr: ${mcpStderr}`);
   assert.equal(mcpMessages[0].result.serverInfo.name, 'sando');
   assert.deepEqual(
     mcpMessages[1].result.tools.map((tool) => tool.name),
     ['prepare_tool_output', 'sando_read', 'sando_grep', 'sando_exec', 'sando_artifact_get'],
   );
+  assert.equal(mcpMessages[2].id, 3);
+  assert.equal(mcpMessages[2].error, undefined);
+  assert.match(mcpMessages[2].result.structuredContent.inline, /needle-line/);
+  assert.match(mcpMessages[2].result.structuredContent.artifact?.ref ?? '', /^sando:sha256:[a-f0-9]{16,64}$/);
+  assert.equal(mcpMessages[2].result.structuredContent.disclosure.schema, 'sando-result-disclosure/v1');
 
   // 3. bin/sando exec, read, grep, artifact get from copied payload.
   const cliBin = path.join(copied, 'bin/sando');
@@ -224,9 +272,17 @@ test('copied Codex payload executes every hook, MCP server, and CLI entrypoint o
   assert.equal(artifactRes.status, 0, artifactRes.stderr);
   assert.equal(JSON.parse(artifactRes.stdout).content, sampleText);
 
-  // 4. telemetry-cli status from copied payload.
+  // 4. telemetry-cli status and telemetry-flush-entry import from copied payload.
   const telemetryRes = spawnSync(process.execPath, [path.join(copied, 'lib/telemetry-cli.mjs'), 'status'], {
     cwd: workspace, encoding: 'utf8', env,
   });
   assert.equal(telemetryRes.status, 0, telemetryRes.stderr);
+
+  const flushEntry = await import(pathToFileURL(path.join(copied, 'lib/telemetry-flush-entry.mjs')).href);
+  assert.equal(typeof flushEntry.runTelemetryFlushEntry, 'function');
+  const flushResult = await flushEntry.runTelemetryFlushEntry({
+    argv: ['--queue', path.join(stateHome, 'sando', 'telemetry-queue.jsonl'), '--config', path.join(configHome, 'sando', 'telemetry.json')],
+    env,
+  });
+  assert.deepEqual(flushResult, { sent: 0 });
 });
