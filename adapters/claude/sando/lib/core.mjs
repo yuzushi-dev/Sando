@@ -349,6 +349,7 @@ export function normalizePolicy(policy = {}) {
 export function optimizeToolOutput({
   toolName, output, cwd, policy, selector, raw, lineCount, fileBytes, prose, summarizeProse,
   summarizeEnabled, grepScope, outputBytes, toolInput, redactionProfile, recoveryStyle,
+  inlineDefaultBytes, compressOnlyOverCap = false,
 } = {}) {
   if (typeof toolName !== 'string' || !toolName.trim() || toolName.length > 128) throw new Error('toolName is invalid');
   if (typeof cwd !== 'string' || !cwd) throw new Error('cwd is invalid');
@@ -363,13 +364,15 @@ export function optimizeToolOutput({
 
   if (sourceClass === 'source' || sourceClass === 'structured-data') {
     const classLimit = SOURCE_CLASS_LIMITS[sourceClass];
+    // `inlineDefaultBytes` lets a host raise the default cap without making it look like an explicit
+    // user value (which would switch the per-class limits off); a policy equal to it is still "default".
     const hasCustomInline = policy !== undefined && policy !== null
       && Object.hasOwn(policy, 'maxInlineBytes')
-      && policy.maxInlineBytes !== DEFAULT_POLICY.maxInlineBytes;
+      && policy.maxInlineBytes !== (inlineDefaultBytes ?? DEFAULT_POLICY.maxInlineBytes);
     if (!hasCustomInline) {
-      baseInlineBudget = classLimit.maxInlineBytes;
-      if (!policy || !Object.hasOwn(policy, 'headBytes')) baseHeadBytes = classLimit.headBytes;
-      if (!policy || !Object.hasOwn(policy, 'tailBytes')) baseTailBytes = classLimit.tailBytes;
+      baseInlineBudget = Math.max(classLimit.maxInlineBytes, inlineDefaultBytes ?? 0);
+      if (!policy || !Object.hasOwn(policy, 'headBytes')) baseHeadBytes = Math.floor(baseInlineBudget * classLimit.headBytes / classLimit.maxInlineBytes);
+      if (!policy || !Object.hasOwn(policy, 'tailBytes')) baseTailBytes = Math.floor(baseInlineBudget * classLimit.tailBytes / classLimit.maxInlineBytes);
     }
   }
   const derivedLineCount = lineCount ?? (name === 'read' ? input.split(/\r?\n/).length : lineCount);
@@ -396,7 +399,10 @@ export function optimizeToolOutput({
   baseTailBytes = Math.min(baseTailBytes, Math.max(1, baseInlineBudget));
   const previewText = name === 'bash' || previewRedacted.count > 0 ? previewRedacted.text : redacted.text;
   const sourceText = previewRedacted.count ? previewText : redacted.text;
-  let modelText = name === 'bash' && normalizedPolicy.maxColumns >= 32
+  // `compressOnlyOverCap` (Claude): repeated-line collapsing is a compression step, so it only runs
+  // once the output is already over the cap; below it the model sees the output as the tool printed it.
+  const overCap = Buffer.byteLength(sourceText) > baseInlineBudget;
+  let modelText = name === 'bash' && normalizedPolicy.maxColumns >= 32 && (!compressOnlyOverCap || overCap)
     ? collapseRepeatedLines(previewText)
     : previewText;
   const routePolicy = route.route === 'artifact' || route.route === 'structured'
@@ -435,7 +441,10 @@ export function optimizeToolOutput({
   let inline = modelText;
   let artifact;
   const artifactAdmitted = sourceBytes <= normalizedPolicy.maxArtifactBytes;
+  // The long-line rule only forces the artifact route for outputs already over the cap when
+  // `compressOnlyOverCap` is set; otherwise (Codex, proxy) any over-wide line does.
   const hasLongLine = routePolicy.maxColumns > 0
+    && (!compressOnlyOverCap || sourceBytes > routePolicy.maxInlineBytes)
     && modelText.split('\n').some((line) => Buffer.byteLength(line) > routePolicy.maxColumns);
   let recoveryHintAffordable = false;
   if (!artifactAdmitted && (route.route === 'summary' || route.route === 'artifact'

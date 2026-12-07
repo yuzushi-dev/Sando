@@ -55,11 +55,27 @@ function recordHookFailure({ host, env, failureStage }) {
   } catch { /* telemetry is best-effort and must never affect hook output */ }
 }
 
+// Claude Code already truncates a Bash result at 30,000 characters and persists the rest to a
+// file, so Sando's own cap only has to beat that, not undercut it. 16 KiB leaves headroom under
+// the native cap and keeps ordinary command output (test runs, diffs, listings) untouched; the
+// 4 KiB default stays for every other host. An explicit SANDO_POLICY maxInlineBytes always wins.
+export const CLAUDE_INLINE_BYTES = 16 * 1024;
+
+// Claude-only behavior of the optimizer: raised default cap, and the repeated-line and long-line
+// rules apply only to output that is already over the cap.
+const CLAUDE_OPTIMIZER = Object.freeze({ inlineDefaultBytes: CLAUDE_INLINE_BYTES, compressOnlyOverCap: true });
+
+function optimizerOptions(host) {
+  return host === 'claude' ? CLAUDE_OPTIMIZER : {};
+}
+
 function hookPolicy(env, host) {
   const policy = env.SANDO_POLICY
     ? JSON.parse(env.SANDO_POLICY)
     : { mode: env.SANDO_MODE || (host === 'claude' ? 'apply' : 'observe') };
   if (/^(1|true|yes)$/i.test(env.SANDO_OBSERVE_ONLY || '')) policy.mode = 'observe';
+  if (host === 'claude' && policy && typeof policy === 'object' && !Array.isArray(policy)
+    && !Object.hasOwn(policy, 'maxInlineBytes')) policy.maxInlineBytes = CLAUDE_INLINE_BYTES;
   return normalizePolicy(policy);
 }
 
@@ -80,15 +96,28 @@ function artifactPath(cwd, artifact) {
   return storeArtifactInWorkspace({ cwd, artifact, workspaceRoot: projectRoot ?? cwd });
 }
 
+export function isNativelyPersisted(response) {
+  return Boolean(response) && typeof response === 'object' && !Array.isArray(response)
+    && typeof response.persistedOutputPath === 'string' && response.persistedOutputPath !== '';
+}
+
 // Sando's own MCP tools (artifact recovery, prepare_tool_output, Slice) are never bounded:
 // bounding the recovery tool would defeat recovery.
 export function isSandoMcpTool(toolName) {
   return /^mcp__(?:plugin_sando_|sando__)/u.test(toolName);
 }
 
-// Total inline text one MCP result may deliver. Each block is bounded on its own; when the bounded
-// blocks together still exceed this, they are merged into one bounded view with one artifact.
-const MCP_AGGREGATE_BYTES = 16 * 1024;
+// Total inline text one MCP result may deliver. Each block is bounded on its own (at the 16 KiB
+// Claude cap); when the bounded blocks together still exceed this, they are merged into one
+// bounded view with one artifact. Twice the per-block cap, so two near-cap blocks still pass.
+const MCP_AGGREGATE_BYTES = 2 * CLAUDE_INLINE_BYTES;
+
+// A rewrite is only worth delivering when it is smaller than what the tool printed. Redaction is
+// the exception: the model must never see the secret, so a redacted result is always delivered.
+function worthDelivering(optimization, original) {
+  return optimization.stats.redactions > 0
+    || Buffer.byteLength(optimization.inline) < Buffer.byteLength(original);
+}
 
 // An MCP tool_response on Claude is an array of content blocks. Each `text` block goes through
 // the same optimizer as other tool output, with the recover hint naming sando_artifact_get;
@@ -102,10 +131,11 @@ function boundMcpContent({ event, input, policy, env }) {
   const textBlocks = response.filter(isText);
   const optimizeText = (original) => optimizeToolOutput({
     toolName: event.toolName, toolInput: event.toolInput, output: original, cwd: event.cwd,
-    policy, redactionProfile, recoveryStyle: 'mcp',
+    policy, redactionProfile, recoveryStyle: 'mcp', ...CLAUDE_OPTIMIZER,
   });
   let changed = false;
   const deliver = (original, optimization, blockIndex) => {
+    if (!worthDelivering(optimization, original)) return original;
     const text = materialize(optimization, event.cwd, policy.maxInlineBytes).inline;
     if (text === original) return original;
     changed = true;
@@ -203,6 +233,12 @@ export function runHookCli({ host, env = process.env } = {}) {
     const eventName = input.hook_event_name ?? input.hookEventName ?? input.event_name ?? input.eventName;
     if (eventName === 'PostToolUse') {
       const event = normalizeEvent(input);
+      // Claude already persisted this output to its own file and shows the model a preview plus
+      // the path. Creating a second artifact or rewriting the preview would only add a layer.
+      if (host === 'claude' && policy.mode === 'apply' && isNativelyPersisted(input.tool_response)) {
+        process.stdout.write('{}\n');
+        return;
+      }
       if (host === 'claude' && event.toolName.startsWith('mcp__')) {
         if (policy.mode === 'apply' && !isSandoMcpTool(event.toolName)) {
           failureStage = 'mcp';
@@ -220,7 +256,7 @@ export function runHookCli({ host, env = process.env } = {}) {
       failureStage = 'redaction';
       const redactionProfile = policy.redact ? loadProjectRedactionProfile(event.cwd).profile : undefined;
       failureStage = 'optimization';
-      const optimization = optimizeToolOutput({ toolName: event.toolName, toolInput: event.toolInput, output: event.output, cwd: event.cwd, policy, redactionProfile, recoveryStyle: host === 'claude' ? 'mcp' : undefined });
+      const optimization = optimizeToolOutput({ toolName: event.toolName, toolInput: event.toolInput, output: event.output, cwd: event.cwd, policy, redactionProfile, recoveryStyle: host === 'claude' ? 'mcp' : undefined, ...optimizerOptions(host) });
       let shaped;
       failureStage = 'artifact';
       if (host === 'claude' && policy.mode === 'apply') {
@@ -328,9 +364,15 @@ export function buildCodexFallback({ optimization, cwd }) {
   };
 }
 
+// Returns the rewritten tool_response, or undefined when the model should keep the original
+// untouched: nothing to compress, nothing to redact, or a rewrite that would not be smaller.
 function shapeForClaude({ original, optimization, toolName, toolInput, cwd, policy, redactionProfile }) {
+  const optimize = (output) => optimizeToolOutput({
+    toolName, toolInput, output, cwd, policy, redactionProfile, recoveryStyle: 'mcp', ...CLAUDE_OPTIMIZER,
+  });
   if (typeof original === 'string') {
-    return materialize(optimization, cwd, policy.maxInlineBytes).inline;
+    const own = optimize(original);
+    return worthDelivering(own, original) ? materialize(own, cwd, policy.maxInlineBytes).inline : undefined;
   }
   if (!original || typeof original !== 'object' || Array.isArray(original)
     || !Object.hasOwn(original, 'stdout') || !Object.hasOwn(original, 'stderr')
@@ -345,18 +387,14 @@ function shapeForClaude({ original, optimization, toolName, toolInput, cwd, poli
     result = { ...redacted.value, stdout: original.stdout, stderr: original.stderr };
     otherRedactions = redacted.count;
   }
-  if (typeof original.stdout === 'string') {
-    result.stdout = materialize(
-      optimizeToolOutput({ toolName, toolInput, output: original.stdout, cwd, policy, redactionProfile, recoveryStyle: 'mcp' }),
-      cwd, policy.maxInlineBytes,
-    ).inline;
+  let changed = otherRedactions > 0;
+  for (const stream of ['stdout', 'stderr']) {
+    const streamOptimization = optimize(original[stream]);
+    if (!worthDelivering(streamOptimization, original[stream])) continue;
+    result[stream] = materialize(streamOptimization, cwd, policy.maxInlineBytes).inline;
+    if (result[stream] !== original[stream]) changed = true;
   }
-  if (typeof original.stderr === 'string') {
-    result.stderr = materialize(
-      optimizeToolOutput({ toolName, toolInput, output: original.stderr, cwd, policy, redactionProfile, recoveryStyle: 'mcp' }),
-      cwd, policy.maxInlineBytes,
-    ).inline;
-  }
+  if (!changed) return undefined;
   if (otherRedactions > 0 && !result.stdout.endsWith(DISPLAY_REDACTION_NOTICE)) {
     result.stdout = `${result.stdout}\n${DISPLAY_REDACTION_NOTICE}`;
   }

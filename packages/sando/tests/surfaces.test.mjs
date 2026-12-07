@@ -54,8 +54,8 @@ test('copied bundles run without the repository package source', (t) => {
     });
     assert.equal(result.status, 0, `${name}: ${result.stderr}`);
     const output = JSON.parse(result.stdout);
-    if (name === 'claude') assert.equal(output.hookSpecificOutput.updatedToolOutput, 'cache-ok');
-    else assert.deepEqual(output, {});
+    // Claude in apply mode leaves output it has nothing to compress or redact untouched.
+    assert.deepEqual(output, {});
     assert.ok(fs.existsSync(path.join(cache, `${name}.metrics.json`)));
   }
 });

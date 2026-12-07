@@ -332,7 +332,21 @@ export function readProviderUsage(storagePath = defaultProviderUsagePath()) {
   return validateState(JSON.parse(fs.readFileSync(filePath, 'utf8')));
 }
 
-export function appendProviderUsage({ storagePath = defaultProviderUsagePath(), records = [], invalidEventIdentities = [] } = {}) {
+// Drops `retention.host` records older than `retention.maxAgeMs` (an unparseable timestamp is kept:
+// better a stale record than a silent loss). Runs on the merged state, before the one atomic write.
+function pruneExpired(state, retention, nowMs) {
+  const cutoff = nowMs - retention.maxAgeMs;
+  state.records = state.records.filter((item) => item.host !== retention.host || !(Date.parse(item.at) < cutoff));
+}
+
+/**
+ * `retention` is opt-in ({ maxAgeMs, host }); without it nothing is removed. Expired records are
+ * pruned after the merge and in the same atomic write, so a transcript re-parse (the Stop hook
+ * reads the whole session each turn) cannot bring an expired record back into the file.
+ */
+export function appendProviderUsage({ storagePath = defaultProviderUsagePath(), records = [], invalidEventIdentities = [], retention, now = Date.now() } = {}) {
+  if (retention !== undefined && (!Number.isSafeInteger(retention.maxAgeMs) || retention.maxAgeMs < 1
+    || typeof retention.host !== 'string' || !retention.host)) throw new TypeError('provider usage retention is invalid');
   if (!Array.isArray(records)) throw new TypeError('provider usage records must be an array');
   if (!Array.isArray(invalidEventIdentities)
     || invalidEventIdentities.some((value) => typeof value !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value))) {
@@ -384,13 +398,14 @@ export function appendProviderUsage({ storagePath = defaultProviderUsagePath(), 
         state.records[index] = item;
       }
     }
+    if (retention !== undefined) pruneExpired(state, retention, now);
     atomicWrite(filePath, state);
     return state;
   });
 }
 
 export function collectProviderUsage({ host, transcriptPath, sessionId = null, turnId = null,
-  storagePath = defaultProviderUsagePath(), now, totalCostUsd, arm, experimentId, workloadId } = {}) {
+  storagePath = defaultProviderUsagePath(), now, totalCostUsd, arm, experimentId, workloadId, retention } = {}) {
   const diagnostics = [];
   if (!['claude', 'codex'].includes(host) || typeof transcriptPath !== 'string' || !transcriptPath) return { records: [], state: readProviderUsage(storagePath) };
   try {
@@ -400,7 +415,7 @@ export function collectProviderUsage({ host, transcriptPath, sessionId = null, t
       onDiagnostic: (value) => diagnostics.push(value) });
     const invalidEventIdentities = diagnostics.filter((item) => item.status === 'invalid' && item.eventIdentity)
       .map((item) => item.eventIdentity);
-    return { records, state: appendProviderUsage({ storagePath, records, invalidEventIdentities }), diagnostics };
+    return { records, state: appendProviderUsage({ storagePath, records, invalidEventIdentities, retention }), diagnostics };
   } catch {
     return { records: [], state: readProviderUsage(storagePath) };
   }

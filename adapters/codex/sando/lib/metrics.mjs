@@ -11,6 +11,12 @@ const JOURNAL_HEADER_MAX_BYTES = 4096;
 const LOCK_WAIT_MS = 10;
 const LOCK_ATTEMPTS = 250;
 const STALE_LOCK_MS = 30_000;
+// Retention (opt-in, see appendMetricsRecord): compaction folds the journal into the snapshot and
+// drops expired records. It reads and rewrites everything, so it runs at most once per interval, or
+// as soon as the journal passes a size bound, never on every append.
+const COMPACTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const JOURNAL_COMPACTION_BYTES = 1024 * 1024;
+const SNAPSHOT_TAIL_BYTES = 512;
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -579,6 +585,68 @@ function appendMetricsRecordLocked(filePath, journalPath, requestedTimezone, rec
   appendJournalRecord(journalPath, record);
 }
 
+const DEFAULT_RETENTION_DAYS = 30;
+
+/**
+ * Retention for one host's state files. 30 days by default: it covers the daily, ISO-week and
+ * monthly windows the report shows, while keeping metrics.json and provider-usage.json from growing
+ * without bound. SANDO_RETENTION_DAYS overrides it (1 to 3650); anything else falls back to the default.
+ */
+export function retentionFromEnv(env = process.env, host) {
+  const configured = env.SANDO_RETENTION_DAYS;
+  const days = /^\d{1,4}$/.test(configured ?? '') && Number(configured) >= 1 && Number(configured) <= 3650
+    ? Number(configured) : DEFAULT_RETENTION_DAYS;
+  return { maxAgeMs: days * 24 * 60 * 60 * 1000, host };
+}
+
+function snapshotPrunedAt(filePath) {
+  const handle = fs.openSync(filePath, 'r');
+  try {
+    const size = fs.fstatSync(handle).size;
+    const length = Math.min(size, SNAPSHOT_TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    fs.readSync(handle, buffer, 0, length, size - length);
+    const match = /"prunedAt"\s*:\s*"([^"]+)"/.exec(buffer.toString('utf8'));
+    const value = match ? Date.parse(match[1]) : Number.NaN;
+    return Number.isFinite(value) ? value : undefined;
+  } finally {
+    fs.closeSync(handle);
+  }
+}
+
+function compactionDue(filePath, journalPath, nowMs) {
+  const journal = fs.lstatSync(journalPath, { throwIfNoEntry: false });
+  if (journal && journal.size > JOURNAL_COMPACTION_BYTES) return true;
+  const prunedAt = snapshotPrunedAt(filePath);
+  return prunedAt === undefined || nowMs - prunedAt >= COMPACTION_INTERVAL_MS || nowMs < prunedAt;
+}
+
+function resetJournal(journalPath, timezone) {
+  const temporary = `${journalPath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeJournalHeader(temporary, timezone);
+    fs.renameSync(temporary, journalPath);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+  syncDirectory(path.dirname(journalPath));
+}
+
+// Snapshot first, journal second: if the process dies in between, the journal still holds records
+// that are already in the snapshot, and mergeJournalRecords drops them by event key, so nothing is
+// lost or counted twice. Both files are replaced by rename, so a concurrent reader sees either
+// the old or the new file, never a partial one.
+function compactMetricsLocked(filePath, journalPath, { maxAgeMs, host }, now) {
+  const state = readMetrics(filePath);
+  const cutoff = now.getTime() - maxAgeMs;
+  const records = state.records.filter((record) => record.host !== host || Date.parse(record.at) >= cutoff);
+  atomicWrite(filePath, {
+    schema: state.schema, version: state.version, timezone: state.timezone, records, prunedAt: now.toISOString(),
+  });
+  resetJournal(journalPath, state.timezone);
+  return state.records.length - records.length;
+}
+
 export function appendMetricsRecord({ storagePath = defaultMetricsPath(), timezone, host, event, receipt, optimization, now = new Date() } = {}) {
   const filePath = resolvePath(storagePath);
   const journalPath = journalPathFor(filePath);
@@ -589,6 +657,30 @@ export function appendMetricsRecord({ storagePath = defaultMetricsPath(), timezo
   return withLock(`${filePath}.lock`, () => {
     appendMetricsRecordLocked(filePath, journalPath, requestedTimezone, record);
     return record;
+  });
+}
+
+/**
+ * Retention, run by a host from a place that is not on the tool-result path (Claude: the Stop hook),
+ * because it reads and rewrites the whole state. `retention` is { maxAgeMs, host }: records of
+ * `host` older than `maxAgeMs` are dropped, records of other hosts are never touched. It does
+ * nothing until the periodic check is due (once a day, or the journal passed its size bound), and
+ * runs under the same lock as the appends. Returns the number of records dropped, or undefined
+ * when nothing was due.
+ */
+export function compactMetrics({ storagePath = defaultMetricsPath(), retention, now = new Date() } = {}) {
+  if (!retention || !Number.isSafeInteger(retention.maxAgeMs) || retention.maxAgeMs < 1
+    || typeof retention.host !== 'string' || !retention.host) throw new Error('metrics retention is invalid');
+  const filePath = resolvePath(storagePath);
+  const journalPath = journalPathFor(filePath);
+  if (!fs.existsSync(filePath) && !fs.existsSync(journalPath)) return undefined;
+  ensureDirectory(path.dirname(filePath));
+  assertRegularFile(journalPath);
+  const at = now instanceof Date ? now : new Date(now);
+  return withLock(`${filePath}.lock`, () => {
+    if (!fs.existsSync(filePath)) atomicWrite(filePath, emptyState(readJournalHeader(journalPath).header.timezone));
+    return compactionDue(filePath, journalPath, at.getTime())
+      ? compactMetricsLocked(filePath, journalPath, retention, at) : undefined;
   });
 }
 
