@@ -6,7 +6,7 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '..');
 const directories = {
   package: ['packages/sando/tests'],
-  bundles: ['adapters/claude/sando/tests', 'adapters/codex/sando/tests', 'plugins/sando/tests'],
+  bundles: ['tests/adapters/claude', 'adapters/codex/sando/tests', 'plugins/sando/tests'],
 }[process.argv[2]];
 
 if (!directories) throw new Error('usage: node scripts/test-suite.mjs package|bundles');

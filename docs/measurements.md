@@ -173,10 +173,10 @@ Run it from an installed Codex bundle:
 /path/to/installed/sando/bin/sando context audit --host codex --input capture.json --json
 ```
 
-The Claude bundle exposes the same command through `node context-audit.mjs`:
+The Claude plugin installs no launcher for it; run the same command from a checkout:
 
 ```bash
-node /path/to/installed/sando/context-audit.mjs context audit --host claude --input capture.json --json
+node packages/sando/src/context-audit-cli.mjs context audit --host claude --input capture.json --json
 ```
 
 Without a capture it reports the honest boundary:

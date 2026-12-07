@@ -181,7 +181,6 @@ test('result disclosure exposes a bounded preview contract and recovers the reda
     for (const launcher of [
       'plugins/sando/bin/sando',
       'adapters/codex/sando/bin/sando',
-      'adapters/claude/sando/artifact.mjs',
     ]) {
       const moduleLauncher = launcher.endsWith('.mjs');
       const command = moduleLauncher ? process.execPath : path.join(REPOSITORY_ROOT, launcher);

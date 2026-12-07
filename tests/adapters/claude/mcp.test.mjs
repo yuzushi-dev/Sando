@@ -4,9 +4,10 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import path from 'node:path';
 
-import { rememberArtifact, recoverStoredArtifact } from '../lib/artifact-store.mjs';
+import { rememberArtifact, recoverStoredArtifact } from '../../../adapters/claude/sando/lib/artifact-store.mjs';
 
-const root = path.resolve(import.meta.dirname, '..');
+const root = path.resolve(import.meta.dirname, '../../../adapters/claude/sando');
+const here = import.meta.dirname;
 
 test('Claude MCP exposes preview metadata without raw artifact content', () => {
   const result = spawnSync(process.execPath, [path.join(root, 'mcp/server.mjs')], {

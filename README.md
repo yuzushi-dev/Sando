@@ -98,7 +98,9 @@ host (Claude PostToolUse hook | Codex shell routing)
 
 - **Three bundles**, one per host surface: `adapters/claude/sando`, `adapters/codex/sando`,
   `plugins/sando`. Each carries `hooks/`, `mcp/`, `bin/`, `lib/`. The `lib/` trees are synced
-  from the single source in `packages/sando/src` by `scripts/sync-bundles.mjs`.
+  from the single source in `packages/sando/src` by `scripts/sync-bundles.mjs`. The Claude
+  bundle is the minimal one: only what its hooks, MCP server and statusline load (no tests,
+  CLI shims or pricing tables); `packages/sando/tests/claude-payload.test.mjs` pins the file set.
 - **MCP server** exposes read-only artifact recovery, plus optional Slice symbol tools when a
   natively built engine is configured.
 - **Each host wires only what its manifest declares:** the hooks and the MCP surfaces. The
@@ -230,7 +232,8 @@ Recover a bounded byte or line range from an installed workspace artifact:
 
 ```bash
 /path/to/installed/sando/bin/sando artifact get --root . --ref sando:sha256:... --start-line 1 --end-line 40 --json
-# Claude bundle: node /path/to/installed/sando/artifact.mjs artifact get --root . --ref sando:sha256:... --json
+# Claude plugin (no CLI shim installed; use the MCP tool, or from a checkout):
+# node packages/sando/src/artifact-cli.mjs artifact get --root . --ref sando:sha256:... --json
 ```
 
 From inside a session, the MCP server exposes the same recovery as the read-only

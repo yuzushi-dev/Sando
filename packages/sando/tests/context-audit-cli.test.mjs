@@ -89,7 +89,6 @@ test('installed bundle launchers expose context audit', () => {
   for (const launcher of [
     'plugins/sando/bin/sando',
     'adapters/codex/sando/bin/sando',
-    'adapters/claude/sando/context-audit.mjs',
   ]) {
     const result = spawnSync(launcher.endsWith('.mjs') ? process.execPath : path.join(ROOT, launcher), launcher.endsWith('.mjs')
       ? [path.join(ROOT, launcher), 'context', 'audit', '--host', 'claude', '--input', FIXTURE, '--json']

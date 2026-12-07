@@ -63,9 +63,9 @@ test('copied bundles run without the repository package source', (t) => {
 test('copied bundles expose a standalone JSON metrics report launcher', (t) => {
   const cache = fs.mkdtempSync('/tmp/sando-report-cache-');
   t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
+  // The Claude plugin ships no metrics.mjs launcher: its metrics are read by the statusline.
   for (const [name, hookRelative] of [
     ['plugin', 'hooks/post-tool-use.mjs'],
-    ['claude', 'hooks/post-tool-use.mjs'],
     ['codex', 'hooks/post-tool-use.mjs'],
   ]) {
     const source = path.join(root, name === 'plugin' ? 'plugins/sando' : `adapters/${name}/sando`);

@@ -5,7 +5,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-const root = path.resolve(import.meta.dirname, '..');
+const root = path.resolve(import.meta.dirname, '../../../adapters/claude/sando');
+const here = import.meta.dirname;
 const hook = path.join(root, 'hooks/provider-usage.mjs');
 
 function run(hookInput, directory) {
@@ -24,7 +25,7 @@ test('Claude Stop hook records transcript usage once', (t) => {
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const transcriptPath = path.join(directory, 'transcript.jsonl');
   fs.writeFileSync(transcriptPath, `${JSON.stringify({
-    type: 'assistant', uuid: 'assistant-1', timestamp: '2026-08-24T10:00:00.000Z',
+    type: 'assistant', uuid: 'assistant-1', timestamp: new Date().toISOString(),
     message: { usage: { input_tokens: 100, cache_read_input_tokens: 30, output_tokens: 7 } },
   })}\n`);
   const input = {

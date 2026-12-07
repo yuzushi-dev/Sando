@@ -6,9 +6,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-import { rememberArtifact, recoverArtifact } from '../lib/artifact-store.mjs';
+import { rememberArtifact, recoverArtifact } from '../../../adapters/claude/sando/lib/artifact-store.mjs';
 
-const root = path.resolve(import.meta.dirname, '..');
+const root = path.resolve(import.meta.dirname, '../../../adapters/claude/sando');
+const here = import.meta.dirname;
 const hook = path.join(root, 'hooks/post-tool-use.mjs');
 const server = path.join(root, 'mcp/server.mjs');
 const sha = (text) => createHash('sha256').update(text).digest('hex');
@@ -39,7 +40,7 @@ function writeArtifact(cwd, content, name = sha(content)) {
   return `sando:sha256:${name.slice(0, 16)}`;
 }
 
-const big = Array.from({ length: 400 }, (_, i) => `row ${i} ${'x'.repeat(40)}`).join('\n');
+const big = Array.from({ length: 1000 }, (_, i) => `row ${i} ${'x'.repeat(40)}`).join('\n');
 const MCP_TOOL = 'mcp__claude_ai_Atlassian__getConfluencePage';
 
 test('external MCP text blocks are bounded, written to an artifact and name sando_artifact_get', (t) => {

@@ -42,7 +42,7 @@ function writeArtifact(cwd, content, name = sha(content)) {
   return `sando:sha256:${name.slice(0, 16)}`;
 }
 
-const big = Array.from({ length: 400 }, (_, i) => `row ${i} ${'x'.repeat(40)}`).join('\n');
+const big = Array.from({ length: 1000 }, (_, i) => `row ${i} ${'x'.repeat(40)}`).join('\n');
 const MCP_TOOL = 'mcp__claude_ai_Atlassian__getConfluencePage';
 
 test('external MCP text blocks are bounded, written to an artifact and name sando_artifact_get', (t) => {

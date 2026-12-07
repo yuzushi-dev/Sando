@@ -6,10 +6,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-import { createReceipt, normalizeEvent, optimizeToolOutput } from '../lib/core.mjs';
-import { readMetrics } from '../lib/metrics.mjs';
+import { createReceipt, normalizeEvent, optimizeToolOutput } from '../../../adapters/claude/sando/lib/core.mjs';
+import { readMetrics } from '../../../adapters/claude/sando/lib/metrics.mjs';
 
-const root = path.resolve(import.meta.dirname, '..');
+const root = path.resolve(import.meta.dirname, '../../../adapters/claude/sando');
+const here = import.meta.dirname;
 const hook = path.join(root, 'hooks/post-tool-use.mjs');
 
 function stableJson(value) {
@@ -44,7 +45,7 @@ test('Claude defaults to apply when no mode is configured', (t) => {
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const { output, metrics } = runHook({
     hook_event_name: 'PostToolUse', tool_name: 'Read', cwd,
-    tool_response: `Authorization: Bearer fixture-secret\n${'x'.repeat(6000)}`,
+    tool_response: `Authorization: Bearer fixture-secret\n${'x'.repeat(40_000)}`,
   }, cwd);
 
   assert.equal(typeof output.hookSpecificOutput?.updatedToolOutput, 'string');
@@ -256,7 +257,7 @@ test('Claude fails closed on an invalid project redaction profile', (t) => {
 });
 
 test('fixture probe validates replacement without writing public telemetry', (t) => {
-  const probe = path.join(root, 'tests/e2e-probe.mjs');
+  const probe = path.join(here, 'e2e-probe.mjs');
   const telemetryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-claude-probe-telemetry-'));
   t.after(() => fs.rmSync(telemetryRoot, { recursive: true, force: true }));
   const configHome = path.join(telemetryRoot, 'config');

@@ -32,7 +32,6 @@ test('gateway gate CLI reports insufficient evidence without writing files or ex
     for (const launcher of [
       'plugins/sando/bin/sando',
       'adapters/codex/sando/bin/sando',
-      'adapters/claude/sando/gateway-gate.mjs',
     ]) {
       const moduleLauncher = launcher.endsWith('.mjs');
       const command = moduleLauncher ? process.execPath : path.join(ROOT, launcher);

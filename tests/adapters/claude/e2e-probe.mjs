@@ -7,11 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { createReceipt, normalizeEvent, optimizeToolOutput } from '../lib/core.mjs';
-import { readMetrics } from '../lib/metrics.mjs';
+import { createReceipt, normalizeEvent, optimizeToolOutput } from '../../../adapters/claude/sando/lib/core.mjs';
+import { readMetrics } from '../../../adapters/claude/sando/lib/metrics.mjs';
 
-const root = path.resolve(import.meta.dirname, '..');
-const fixturePath = process.argv[2] || path.join(root, 'tests/fixtures/post-tool-use-bash.json');
+const root = path.resolve(import.meta.dirname, '../../../adapters/claude/sando');
+const here = import.meta.dirname;
+const fixturePath = process.argv[2] || path.join(here, 'fixtures/post-tool-use-bash.json');
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-claude-e2e-'));
 
 function stableJson(value) {

@@ -51,7 +51,7 @@ for (const target of TARGETS) {
 
   test(name('1: a passthrough result above the 4 KiB default is delivered, not rejected with exit 2'), (t) => {
     const cwd = tmp(t, 'budget');
-    const output = lines(300, (i) => `const line${i} = ${i}; // padding padding`);
+    const output = lines(900, (i) => `const line${i} = ${i}; // padding padding`);
     for (const response of [output, { stdout: output, stderr: '', interrupted: false, isImage: false }]) {
       const result = runHook(target, { tool_name: 'Bash', tool_input: { command: 'cat src/foo.mjs' }, tool_response: response }, { cwd });
       assert.equal(result.status, 0, result.stderr);

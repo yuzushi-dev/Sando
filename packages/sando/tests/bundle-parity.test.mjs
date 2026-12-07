@@ -58,10 +58,20 @@ test('hand-maintained bundle modules stay identical across bundles', async () =>
   }
 });
 
+// The Claude bundle ships only the modules its entrypoints load (see claude-payload.test.mjs).
+const CLAUDE_BUNDLE = path.join(ROOT, 'adapters/claude/sando/lib');
+const CLAUDE_GENERATED_MODULES = fsSync.readdirSync(CLAUDE_BUNDLE)
+  .filter((file) => file.endsWith('.mjs') && !['hook-entry.mjs', 'mcp-entry.mjs'].includes(file));
+
 test('all generated bundle modules match canonical sources', async () => {
   for (const file of GENERATED_MODULES) {
     const expected = await fs.readFile(path.join(SOURCE, file), 'utf8');
-    for (const directory of BUNDLES) assert.equal(await fs.readFile(path.join(directory, file), 'utf8'), expected);
+    for (const directory of BUNDLES.filter((candidate) => candidate !== CLAUDE_BUNDLE)) {
+      assert.equal(await fs.readFile(path.join(directory, file), 'utf8'), expected);
+    }
+  }
+  for (const file of CLAUDE_GENERATED_MODULES) {
+    assert.equal(await fs.readFile(path.join(CLAUDE_BUNDLE, file), 'utf8'), await fs.readFile(path.join(SOURCE, file), 'utf8'), file);
   }
 });
 
