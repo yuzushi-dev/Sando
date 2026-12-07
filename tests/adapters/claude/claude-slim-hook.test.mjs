@@ -99,11 +99,32 @@ test('output Claude already persisted to a file is left to Claude: no artifact, 
   assert.equal(fs.existsSync(path.join(cwd, '.sando')), false);
 });
 
+test('persisted output with a secret in the preview is redacted; a clean one is left alone', (t) => {
+  const persisted = { persistedOutputPath: '/tmp/claude/tool-results/abc.txt', persistedOutputSize: 43_893 };
+  const secret = `${numbered(300)}\npassword=persisted-secret-42\n${numbered(300)}`;
+  const { output } = run(t, { response: bash(secret, persisted) });
+  const delivered = output.hookSpecificOutput.updatedToolOutput;
+  assert.doesNotMatch(JSON.stringify(output), /persisted-secret-42/);
+  assert.match(delivered.stdout, /display redacted/);
+  assert.equal(delivered.persistedOutputPath, persisted.persistedOutputPath);
+  const clean = run(t, { response: bash(numbered(300), persisted) });
+  assert.deepEqual(clean.output, {});
+  assert.equal(fs.existsSync(path.join(clean.cwd, '.sando')), false);
+});
+
 test('redaction still rewrites output that is under the cap', (t) => {
   const { output } = run(t, { response: bash('token ok\npassword=hunter2-secret\nend') });
   const stdout = output.hookSpecificOutput.updatedToolOutput.stdout;
   assert.doesNotMatch(stdout, /hunter2-secret/);
   assert.match(stdout, /display redacted/);
+});
+
+test('a 2 KB output holding a secret is redacted even though it is far under the cap', (t) => {
+  const text = `${numbered(450)}\nAuthorization: Bearer under-cap-secret-99\n${numbered(100)}`;
+  assert.ok(bytes(text) > 1800 && bytes(text) < 3000);
+  const { output } = run(t, { response: bash(text) });
+  assert.doesNotMatch(JSON.stringify(output), /under-cap-secret-99/);
+  assert.match(output.hookSpecificOutput.updatedToolOutput.stdout, /display redacted/);
 });
 
 test('an explicit SANDO_POLICY inline cap wins over the Claude default', (t) => {

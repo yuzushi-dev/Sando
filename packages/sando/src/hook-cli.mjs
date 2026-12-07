@@ -103,6 +103,15 @@ export function isNativelyPersisted(response) {
 
 // Sando's own MCP tools (artifact recovery, prepare_tool_output, Slice) are never bounded:
 // bounding the recovery tool would defeat recovery.
+function hasRedactableContent(response, cwd, policy) {
+  if (!policy.redact) return false;
+  const profile = loadProjectRedactionProfile(cwd).profile;
+  const { stdout, stderr, ...rest } = response;
+  const texts = [stdout, stderr].filter((value) => typeof value === 'string');
+  return texts.some((text) => profile.redact(stripVTControlCharacters(text)).count > 0 || profile.redact(text).count > 0)
+    || profile.redactStructured(rest).count > 0;
+}
+
 export function isSandoMcpTool(toolName) {
   return /^mcp__(?:plugin_sando_|sando__)/u.test(toolName);
 }
@@ -234,8 +243,11 @@ export function runHookCli({ host, env = process.env } = {}) {
     if (eventName === 'PostToolUse') {
       const event = normalizeEvent(input);
       // Claude already persisted this output to its own file and shows the model a preview plus
-      // the path. Creating a second artifact or rewriting the preview would only add a layer.
-      if (host === 'claude' && policy.mode === 'apply' && isNativelyPersisted(input.tool_response)) {
+      // the path. A second artifact or a rewrite of a clean preview would only add a layer.
+      // The preview the model sees can still hold a secret, so it is scanned first: clean means
+      // hands off, a hit falls through to the normal redacting path below.
+      if (host === 'claude' && policy.mode === 'apply' && isNativelyPersisted(input.tool_response)
+        && !hasRedactableContent(input.tool_response, event.cwd, policy)) {
         process.stdout.write('{}\n');
         return;
       }
