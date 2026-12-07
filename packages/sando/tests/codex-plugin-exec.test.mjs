@@ -7,7 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 
-import { callMcpToolAsync, MCP_TOOLS } from '../lib/mcp-tools.mjs';
+import { callMcpToolAsync, MCP_TOOLS } from '../../../plugins/sando/lib/mcp-tools.mjs';
 
 const CODEX_HOST_AVAILABLE = spawnSync('which', ['codex']).status === 0;
 const CODEX_HOST_SKIP = CODEX_HOST_AVAILABLE ? false : 'requires the Codex host binary';
@@ -181,7 +181,7 @@ test('plugin sando_exec preserves a valid UTF-8 prefix when the cap cuts a multi
 
 test('plugin MCP advertises the sandbox metadata capability and sando_exec', () => {
   assert.ok(MCP_TOOLS.some((tool) => tool.name === 'sando_exec'));
-  const result = spawnSync(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {
+  const result = spawnSync(process.execPath, [path.join(import.meta.dirname, '../../../plugins/sando/mcp/server.mjs')], {
     input: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`,
     encoding: 'utf8',
   });
@@ -194,7 +194,7 @@ test('plugin MCP keeps read-only artifact handling read-only', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-plugin-mcp-artifact-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'secret=hidden\n' + 'x'.repeat(2_000));
-  const result = spawnSync(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {
+  const result = spawnSync(process.execPath, [path.join(import.meta.dirname, '../../../plugins/sando/mcp/server.mjs')], {
     input: `${JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'tools/call',
       params: { name: 'sando_read', arguments: { path: 'fixture.txt', cwd, policy: { maxInlineBytes: 128, maxArtifactBytes: 4096 } } },
@@ -213,7 +213,7 @@ test('plugin MCP keeps read-only artifact handling read-only', (t) => {
 // `sando exec` rewrites the command Codex was about to run, so the value a `&&` chain branches on
 // has to survive the rewrite. These cover the CLI entrypoint, which the MCP tool cases above do
 // not reach: both defects below shipped because nothing exercised `runExec`'s own exit path.
-const CLI_BIN = path.resolve(import.meta.dirname, '..', 'bin', 'sando');
+const CLI_BIN = path.resolve(import.meta.dirname, '../../../plugins/sando', 'bin', 'sando');
 
 function runCli(command, { input } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-exec-cli-'));

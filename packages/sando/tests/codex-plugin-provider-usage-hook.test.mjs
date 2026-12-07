@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-const root = path.resolve(import.meta.dirname, '..');
+const root = path.resolve(import.meta.dirname, '../../../plugins/sando');
 const hook = path.join(root, 'hooks/provider-usage.mjs');
 
 test('Codex Stop hook records transcript usage once', (t) => {

@@ -16,7 +16,7 @@ TypeSafe shadow judge is measurement-only and never changes the request.
 
 <p align="center">
   <a href="sando-promo.mp4">
-    <img src="plugins/sando/assets/screenshot-terminal.png" alt="Sando demo: bounded output and recoverable context" width="960">
+    <img src="assets/screenshot-terminal.png" alt="Sando demo: bounded output and recoverable context" width="960">
   </a>
 </p>
 <p align="center">
@@ -121,6 +121,8 @@ host (Claude PostToolUse hook | Codex shell routing)
   from the single source in `packages/sando/src` by `scripts/sync-bundles.mjs`. The Claude
   bundle is the minimal one: only what its hooks, MCP server and statusline load (no tests,
   CLI shims or pricing tables); `packages/sando/tests/claude-payload.test.mjs` pins the file set.
+  The `plugins/sando` payload is slim too (hooks, MCP server, `bin/sando` and what they import;
+  no tests, README, proxy or screenshot); `packages/sando/tests/codex-payload.test.mjs` pins it.
 - **MCP server** exposes read-only artifact recovery, plus optional Slice symbol tools when a
   natively built engine is configured.
 - **Each host wires only what its manifest declares:** the hooks and the MCP surfaces. The
@@ -129,7 +131,7 @@ host (Claude PostToolUse hook | Codex shell routing)
   accounting launchers are likewise manual entrypoints. Sando changes no Claude or Codex global
   configuration, and telemetry is off until you choose.
 
-Release notes: [Sando 0.9.0](docs/changelogs/0.9.0.md). Development branch: `main`.
+Release notes: [Sando 0.9.1](docs/changelogs/0.9.1.md). Development branch: `main`.
 Telemetry is off by default — see the [full disclosure](TELEMETRY.md).
 
 API cost estimates require an explicit versioned profile and complete per-request

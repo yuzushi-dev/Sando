@@ -46,7 +46,8 @@ test('standalone bundles match canonical routing metadata and behavior', async (
 // packages/sando/src (they import bundle-only modules such as coverage.mjs), so nothing keeps the
 // two copies in step except this gate. A fix landing in one bundle only is exactly how `sando read`
 // shipped two different source-class behaviors.
-const HAND_MAINTAINED_MODULES = ['artifacts.mjs', 'codex-capabilities.mjs', 'coverage.mjs', 'enforcement.mjs', 'mcp-tools.mjs'];
+// codex-capabilities.mjs only ships in adapters/codex/sando: the slim plugin payload does not load it.
+const HAND_MAINTAINED_MODULES = ['artifacts.mjs', 'coverage.mjs', 'enforcement.mjs', 'mcp-tools.mjs'];
 const HAND_MAINTAINED_BUNDLES = ['adapters/codex/sando/lib', 'plugins/sando/lib'].map((directory) => path.join(ROOT, directory));
 
 test('hand-maintained bundle modules stay identical across bundles', async () => {
@@ -58,20 +59,25 @@ test('hand-maintained bundle modules stay identical across bundles', async () =>
   }
 });
 
-// The Claude bundle ships only the modules its entrypoints load (see claude-payload.test.mjs).
+// The Claude bundle and the Codex plugin bundle ship only the modules their entrypoints load (see
+// claude-payload.test.mjs and codex-payload.test.mjs).
 const CLAUDE_BUNDLE = path.join(ROOT, 'adapters/claude/sando/lib');
-const CLAUDE_GENERATED_MODULES = fsSync.readdirSync(CLAUDE_BUNDLE)
-  .filter((file) => file.endsWith('.mjs') && !['hook-entry.mjs', 'mcp-entry.mjs'].includes(file));
+const PLUGIN_BUNDLE = path.join(ROOT, 'plugins/sando/lib');
+const SLIM_BUNDLES = [CLAUDE_BUNDLE, PLUGIN_BUNDLE];
+const SLIM_GENERATED_MODULES = (bundle) => fsSync.readdirSync(bundle)
+  .filter((file) => file.endsWith('.mjs') && !['hook-entry.mjs', 'mcp-entry.mjs', ...HAND_MAINTAINED_MODULES].includes(file));
 
 test('all generated bundle modules match canonical sources', async () => {
   for (const file of GENERATED_MODULES) {
     const expected = await fs.readFile(path.join(SOURCE, file), 'utf8');
-    for (const directory of BUNDLES.filter((candidate) => candidate !== CLAUDE_BUNDLE)) {
+    for (const directory of BUNDLES.filter((candidate) => !SLIM_BUNDLES.includes(candidate))) {
       assert.equal(await fs.readFile(path.join(directory, file), 'utf8'), expected);
     }
   }
-  for (const file of CLAUDE_GENERATED_MODULES) {
-    assert.equal(await fs.readFile(path.join(CLAUDE_BUNDLE, file), 'utf8'), await fs.readFile(path.join(SOURCE, file), 'utf8'), file);
+  for (const bundle of SLIM_BUNDLES) {
+    for (const file of SLIM_GENERATED_MODULES(bundle)) {
+      assert.equal(await fs.readFile(path.join(bundle, file), 'utf8'), await fs.readFile(path.join(SOURCE, file), 'utf8'), `${bundle}/${file}`);
+    }
   }
 });
 

@@ -20,9 +20,21 @@ const CLAUDE_MODULES = [
   'telemetry.mjs', 'telemetry-flush-entry.mjs', 'telemetry-cli.mjs', 'adoption.mjs', 'adoption-cli.mjs',
 ];
 
+// The Codex plugin payload (plugins/sando) is installed per user too, so it ships only the
+// transitive import graph of hooks/*.mjs, mcp/server.mjs and bin/sando (cli.mjs), plus the
+// telemetry flush/cli entries that are spawned or named at runtime. bin/sando stays because
+// lib/enforcement.mjs rewrites Bash commands to `bin/sando exec|read|grep` (SANDO_SHELL_WRAP is
+// on by default). The hand-maintained modules (hook-entry, mcp-entry, mcp-tools, enforcement,
+// artifacts, coverage) are not synced. The payload test (packages/sando/tests/codex-payload.test.mjs)
+// recomputes the graph and fails on any file outside it. adapters/codex/sando/lib keeps SHARED_MODULES.
+const CODEX_PLUGIN_MODULES = [
+  'accounting-cli.mjs', 'active-session.mjs', 'artifact-cli.mjs', 'artifact-lifecycle.mjs', 'artifact-recovery.mjs', 'artifact-store.mjs', 'context-audit-cli.mjs', 'context-footprint.mjs', 'core.mjs', 'exec-capture.mjs', 'gateway-gate-cli.mjs', 'gateway-gate.mjs', 'mcp-delivery.mjs', 'metrics.mjs', 'paired-accounting.mjs', 'pricing.mjs', 'provider-usage.mjs', 'redaction-config.mjs', 'redaction-profile.mjs', 'responses-usage.mjs', 'result-disclosure.mjs', 'routing.mjs', 'session-start.mjs', 'slice.mjs', 'telemetry-cli.mjs', 'telemetry-flush-entry.mjs', 'telemetry.mjs', 'user-prompt-submit.mjs', 'version.mjs',
+];
+
 const bundles = [
   { directory: 'adapters/codex/sando/lib', modules: ['slice.mjs', 'adoption.mjs', 'adoption-cli.mjs', ...SHARED_MODULES], pricing: true },
-  { directory: 'plugins/sando/lib', modules: ['slice.mjs', 'adoption.mjs', 'adoption-cli.mjs', ...SHARED_MODULES], pricing: true },
+  // pricing/ stays: cli.mjs -> accounting-cli.mjs -> pricing.mjs loadPricingProfile reads it.
+  { directory: 'plugins/sando/lib', modules: CODEX_PLUGIN_MODULES, pricing: true },
   // No pricing/: lib/pricing.mjs only reads it through loadPricingProfile, which no Claude entrypoint calls.
   { directory: 'adapters/claude/sando/lib', modules: CLAUDE_MODULES, pricing: false },
 ];

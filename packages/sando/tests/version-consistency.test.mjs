@@ -9,7 +9,6 @@ const VERSION_SOURCES = [
   ['packages/sando/package.json', ['version']],
   ['adapters/claude/sando/.claude-plugin/plugin.json', ['version']],
   ['plugins/sando/.codex-plugin/plugin.json', ['version']],
-  ['plugins/sando/.agents/plugins/marketplace.json', ['metadata', 'version']],
 ];
 
 function readField(relativePath, fieldPath) {
@@ -49,7 +48,6 @@ test('telemetry entrypoints use the shared runtime version module', () => {
     'adapters/claude/sando/lib/mcp-entry.mjs',
     'adapters/codex/sando/lib/mcp-server.mjs',
     'adapters/codex/sando/lib/mcp-entry.mjs',
-    'plugins/sando/lib/mcp-server.mjs',
     'plugins/sando/lib/mcp-entry.mjs',
   ];
 

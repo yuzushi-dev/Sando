@@ -12,7 +12,6 @@ test('Sando surfaces use the renamed package and plugin paths', () => {
   const packageJson = json('packages/sando/package.json');
   assert.equal(packageJson.name, 'sandoichi');
   assert.ok(fs.existsSync(path.join(root, 'plugins/sando/.codex-plugin/plugin.json')));
-  assert.ok(fs.existsSync(path.join(root, 'plugins/sando/README.md')));
   assert.ok(fs.existsSync(path.join(root, 'adapters/claude/sando/.claude-plugin/plugin.json')));
   assert.ok(fs.existsSync(path.join(root, 'adapters/codex/sando/.mcp.json')));
 });
@@ -95,9 +94,8 @@ test('copied Claude bundle rewrites over-cap Bash output and writes an artifact 
 test('copied bundles expose a standalone JSON metrics report launcher', (t) => {
   const cache = fs.mkdtempSync('/tmp/sando-report-cache-');
   t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
-  // The Claude plugin ships no metrics.mjs launcher: its metrics are read by the statusline.
+  // The Claude plugin and the Codex plugin payload ship no metrics.mjs launcher; only the full Codex adapter does.
   for (const [name, hookRelative] of [
-    ['plugin', 'hooks/post-tool-use.mjs'],
     ['codex', 'hooks/post-tool-use.mjs'],
   ]) {
     const source = path.join(root, name === 'plugin' ? 'plugins/sando' : `adapters/${name}/sando`);

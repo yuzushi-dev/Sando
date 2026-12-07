@@ -1,6 +1,6 @@
 {
   "name": "sando",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Bound repeated tool-output context in Codex with deterministic local routing and provider accounting.",
   "homepage": "https://github.com/yuzushi-dev/Sando",
   "repository": "https://github.com/yuzushi-dev/Sando",
@@ -27,16 +27,12 @@
     "termsOfServiceURL": "https://github.com/yuzushi-dev/Sando/blob/main/TERMS.md",
     "composerIcon": "./assets/sando-mark.png",
     "logo": "./assets/sando-mark.png",
-    "screenshots": [
-      "./assets/screenshot-terminal.png"
-    ],
     "capabilities": [
       "Bounded read MCP tools and opt-in Slice symbol editing",
       "Sandboxed non-interactive terminal MCP tool",
       "PostToolUse observation",
       "Deterministic receipts",
-      "Provider accounting and paired controls",
-      "Optional explicit-upstream context proxy"
+      "Provider accounting and paired controls"
     ],
     "defaultPrompt": [
       "Use Sando's bounded local routes for eligible reads and literal searches; use an explicit control arm when measuring a paired comparison."

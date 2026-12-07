@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { runPreToolUse } from '../lib/enforcement.mjs';
-import { appendProviderUsage } from '../lib/provider-usage.mjs';
+import { runPreToolUse } from '../../../plugins/sando/lib/enforcement.mjs';
+import { appendProviderUsage } from '../../../plugins/sando/lib/provider-usage.mjs';
 
 function providerRecord({ sessionId, arm, inputTokens, turnId = 'turn-1' }) {
   return {

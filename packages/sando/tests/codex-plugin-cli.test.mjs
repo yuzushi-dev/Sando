@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-const root = path.resolve(import.meta.dirname, '..');
+const root = path.resolve(import.meta.dirname, '../../../plugins/sando');
 const launcher = path.join(root, 'bin/sando');
 const policy = JSON.stringify({ mode: 'apply', maxInlineBytes: 256, maxArtifactBytes: 4096, redact: true });
 
@@ -95,18 +95,6 @@ test('CLI exec writes stream headers only when stderr is present', (t) => {
   assert.equal(exec("process.stdout.write('a\\n'); process.stderr.write('b\\n')"), `${status}\nstdout:\na\n\nstderr:\nb\n\n`);
   // Bare stdout that looks like the two-stream form keeps its headers, so it stays unambiguous.
   assert.equal(exec("process.stdout.write('stdout:\\nx')"), `${status}\nstdout:\nstdout:\nx\nstderr:\n\n`);
-});
-
-test('plugin ships an explicit-upstream provider proxy launcher', () => {
-  const launcher = path.join(root, 'bin/sando-proxy');
-  const help = spawnSync(launcher, ['--help'], { encoding: 'utf8' });
-  assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /SANDO_UPSTREAM_URL/);
-  assert.match(help.stdout, /SANDO_TYPESAFE_SHADOW/);
-
-  const missing = spawnSync(launcher, [], { encoding: 'utf8', env: { ...process.env, SANDO_UPSTREAM_URL: '' } });
-  assert.equal(missing.status, 2);
-  assert.match(missing.stderr, /SANDO_UPSTREAM_URL/);
 });
 
 test('CLI exec stops capture at the configured artifact limit', (t) => {
