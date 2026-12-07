@@ -258,8 +258,8 @@ test('aggregation does not round per request and rejects unsafe counter totals',
 });
 
 test('distributed pricing modules load the same versioned profile', async () => {
-  // The Claude bundle ships pricing.mjs without pricing/ (no Claude entrypoint loads a profile).
-  for (const root of ['adapters/codex/sando', 'plugins/sando']) {
+  // The Claude and Codex plugin bundles ship pricing.mjs without pricing/ (no plugin entrypoint loads a profile).
+  for (const root of ['adapters/codex/sando']) {
     const module = await import(`../../../${root}/lib/pricing.mjs`);
     assert.deepEqual(module.loadPricingProfile(SOL_STANDARD_PROFILE_ID), profile());
     assert.equal(module.estimateApiRequestCost(request(), profile()).estimatedApiCostUsd, 0.073);

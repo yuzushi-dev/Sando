@@ -187,6 +187,8 @@ Raw adoption observations remain in the private SQLite reducer for at most
 395 days. Loki receives only aggregate snapshots, with cells below five
 observed installations suppressed. The local retry queue retains at most
 256 observations for 30 days. Re-enabling after disable generates new IDs.
-For marketplace installations, use `lib/adoption-cli.mjs` inside the installed
-plugin root. Collection requires a released client that includes this module;
+For Claude marketplace installations or full adapter checkouts, use `lib/adoption-cli.mjs`
+inside the installed plugin or adapter root (the slim Codex marketplace plugin omits
+`adoption-cli.mjs`; use `node_modules/sandoichi/src/adoption-cli.mjs` from the npm package
+or a checkout instead). Collection requires a released client that includes this module;
 older releases cannot provide adoption metrics retroactively.

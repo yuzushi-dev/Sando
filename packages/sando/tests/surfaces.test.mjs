@@ -98,7 +98,7 @@ test('copied bundles expose a standalone JSON metrics report launcher', (t) => {
   for (const [name, hookRelative] of [
     ['codex', 'hooks/post-tool-use.mjs'],
   ]) {
-    const source = path.join(root, name === 'plugin' ? 'plugins/sando' : `adapters/${name}/sando`);
+    const source = path.join(root, `adapters/${name}/sando`);
     const destination = path.join(cache, name);
     fs.cpSync(source, destination, { recursive: true });
     const storagePath = path.join(cache, `${name}.json`);

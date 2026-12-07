@@ -110,7 +110,7 @@ test('CLI exec stops capture at the configured artifact limit', (t) => {
   assert.equal(fs.readFileSync(path.join(cwd, 'after.txt'), 'utf8'), 'ok');
 });
 
-test('CLI exposes provider accounting without a routing decision', (t) => {
+test('Codex adapter CLI exposes provider accounting while slim plugin CLI rejects removed subcommands', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-cli-accounting-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const providerPath = path.join(cwd, 'provider-usage.json');
@@ -124,11 +124,18 @@ test('CLI exposes provider accounting without a routing decision', (t) => {
     }],
   }));
 
-  const result = run(cwd, ['accounting', '--json'], {
-    SANDO_PROVIDER_USAGE_PATH: providerPath,
+  const adapterLauncher = path.resolve(import.meta.dirname, '../../../adapters/codex/sando/bin/sando');
+  const adapterResult = spawnSync(adapterLauncher, ['accounting', '--json'], {
+    cwd, encoding: 'utf8', env: { ...process.env, SANDO_POLICY: policy, SANDO_PROVIDER_USAGE_PATH: providerPath },
   });
-  assert.equal(result.status, 0, result.stderr);
-  const report = JSON.parse(result.stdout);
+  assert.equal(adapterResult.status, 0, adapterResult.stderr);
+  const report = JSON.parse(adapterResult.stdout);
   assert.equal(report.cost.status, 'host-reported');
   assert.equal(report.totalCostUsd, 0.02);
+
+  for (const args of [['accounting', '--json'], ['context', 'audit'], ['context', 'gateway-gate']]) {
+    const pluginResult = run(cwd, args, { SANDO_PROVIDER_USAGE_PATH: providerPath });
+    assert.equal(pluginResult.status, 2);
+    assert.match(pluginResult.stderr, /usage: sando \{read\|grep\|exec\|artifact get\}/);
+  }
 });

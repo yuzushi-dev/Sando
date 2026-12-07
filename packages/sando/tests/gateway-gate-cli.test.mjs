@@ -30,7 +30,6 @@ test('gateway gate CLI reports insufficient evidence without writing files or ex
     assert.doesNotMatch(result.stdout, /fixture prompt/);
     assert.deepEqual(fs.readdirSync(directory).sort(), before);
     for (const launcher of [
-      'plugins/sando/bin/sando',
       'adapters/codex/sando/bin/sando',
     ]) {
       const moduleLauncher = launcher.endsWith('.mjs');

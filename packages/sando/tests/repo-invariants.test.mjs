@@ -21,7 +21,7 @@ const CODEX_BUNDLES = ['plugins/sando', 'adapters/codex/sando'];
 const KNOWN_DIVERGENT = new Map([
   ['lib/hook-entry.mjs', 'entry point: resolves its bundle layout'],
   ['lib/mcp-entry.mjs', 'entry point: resolves its bundle layout'],
-  ['cli.mjs', 'the truncation notice sits before the status line in plugins/, after stderr in adapters/'],
+  ['cli.mjs', 'plugins/ ships only exec|read|grep|artifact get and puts the truncation notice before the status line; adapters/ keeps the full dev CLI'],
 ]);
 
 function duplicatedFiles() {

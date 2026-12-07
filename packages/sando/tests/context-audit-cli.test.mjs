@@ -87,7 +87,6 @@ test('context audit CLI rejects a capture for a different host', () => {
 
 test('installed bundle launchers expose context audit', () => {
   for (const launcher of [
-    'plugins/sando/bin/sando',
     'adapters/codex/sando/bin/sando',
   ]) {
     const result = spawnSync(launcher.endsWith('.mjs') ? process.execPath : path.join(ROOT, launcher), launcher.endsWith('.mjs')
@@ -101,7 +100,7 @@ test('installed bundle launchers expose context audit', () => {
 });
 
 test('context audit launcher does not depend on the output policy', () => {
-  const launcher = path.join(ROOT, 'plugins/sando/bin/sando');
+  const launcher = path.join(ROOT, 'adapters/codex/sando/bin/sando');
   const result = spawnSync(launcher, ['context', 'audit', '--host', 'codex'], {
     cwd: ROOT, encoding: 'utf8', env: { ...process.env, SANDO_POLICY: '{invalid' },
   });

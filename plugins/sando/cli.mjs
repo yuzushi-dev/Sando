@@ -7,9 +7,6 @@ import { spawn } from 'node:child_process';
 
 import { materializeArtifactResult } from './lib/artifacts.mjs';
 import { runArtifactCli } from './lib/artifact-cli.mjs';
-import { runAccountingCli } from './lib/accounting-cli.mjs';
-import { runContextAuditCli } from './lib/context-audit-cli.mjs';
-import { runGatewayGateCli } from './lib/gateway-gate-cli.mjs';
 import { normalizePolicy, optimizeToolOutput } from './lib/core.mjs';
 import { DISPLAY_REDACTION_NOTICE } from './lib/result-disclosure.mjs';
 import { captureProcess, MAX_EXEC_CAPTURE_BYTES, textOrBinary } from './lib/exec-capture.mjs';
@@ -169,14 +166,6 @@ function runGrep(args, cwd, policy) {
 
 async function main(argv = process.argv.slice(2), env = process.env) {
   const [command, ...args] = argv;
-  if (command === 'context' && args[0] === 'audit') {
-    runContextAuditCli({ argv: args.slice(1) });
-    return;
-  }
-  if (command === 'context' && args[0] === 'gateway-gate') {
-    runGatewayGateCli({ argv: args.slice(1) });
-    return;
-  }
   if (command === 'artifact' && args[0] === 'get') {
     runArtifactCli({ argv: args });
     return;
@@ -186,8 +175,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   if (command === 'read') runRead(args, cwd, policy);
   else if (command === 'grep') runGrep(args, cwd, policy);
   else if (command === 'exec') await runExec(args, cwd, policy);
-  else if (command === 'accounting') runAccountingCli({ argv: args, env });
-  else throw new Error('usage: sando {read|grep|exec|accounting|context audit|context gateway-gate|artifact get} ...');
+  else throw new Error('usage: sando {read|grep|exec|artifact get} ...');
 }
 
 main().catch((error) => {

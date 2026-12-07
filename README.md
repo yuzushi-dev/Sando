@@ -4,7 +4,7 @@
 
 # Sando
 
-[![HOL Guard Score](https://img.shields.io/badge/HOL%20Guard%20Score-100%2F100-brightgreen)](https://github.com/yuzushi-dev/Sando/actions/workflows/hol-plugin-scanner.yml)
+[![HOL Guard Score](https://img.shields.io/badge/HOL%20Guard%20Score-92%2F100-brightgreen)](https://github.com/yuzushi-dev/Sando/actions/workflows/hol-plugin-scanner.yml)
 [![HOL Plugin Scanner](https://github.com/yuzushi-dev/Sando/actions/workflows/hol-plugin-scanner.yml/badge.svg?branch=main)](https://github.com/yuzushi-dev/Sando/actions/workflows/hol-plugin-scanner.yml)
 
 **Context-management plugin for Claude Code and Codex. It bounds what a tool result costs before that result reaches the model.**
@@ -121,14 +121,15 @@ host (Claude PostToolUse hook | Codex shell routing)
   from the single source in `packages/sando/src` by `scripts/sync-bundles.mjs`. The Claude
   bundle is the minimal one: only what its hooks, MCP server and statusline load (no tests,
   CLI shims or pricing tables); `packages/sando/tests/claude-payload.test.mjs` pins the file set.
-  The `plugins/sando` payload is slim too (hooks, MCP server, `bin/sando` and what they import;
-  no tests, README, proxy or screenshot); `packages/sando/tests/codex-payload.test.mjs` pins it.
+  The `plugins/sando` payload is slim too (hooks, MCP server, `bin/sando` for `exec`/`read`/`grep`/`artifact get`, and what they import;
+  no tests, README, proxy, pricing tables or screenshot); `packages/sando/tests/codex-payload.test.mjs` pins it.
 - **MCP server** exposes read-only artifact recovery, plus optional Slice symbol tools when a
   natively built engine is configured.
 - **Each host wires only what its manifest declares:** the hooks and the MCP surfaces. The
-  provider proxy and the Lazy MCP Gateway are separate processes that no host starts — you launch
-  them yourself or they never run. The CLI, audit, artifact recovery, statusline, metrics and
-  accounting launchers are likewise manual entrypoints. Sando changes no Claude or Codex global
+  provider proxy and the Lazy MCP Gateway are separate checkout/package processes that no host starts — you launch
+  them yourself or they never run. The audit, statusline, metrics and accounting launchers are likewise
+  manual entrypoints (in the Claude/Codex adapters or the `sandoichi` npm package, not in the slim Codex
+  marketplace plugin). Sando changes no Claude or Codex global
   configuration, and telemetry is off until you choose.
 
 Release notes: [Sando 0.9.1](docs/changelogs/0.9.1.md). Development branch: `main`.
@@ -282,8 +283,9 @@ errors, current results, IDs, order, batches, and binary status are untouched.
 <details>
 <summary><b>Reference: experimental surfaces, not started by any host</b></summary>
 
-Two surfaces ship in the bundle but are never launched by Claude Code or Codex. Neither is
-production-ready, and neither is covered by the savings table.
+Two surfaces live in `packages/sando` (not in the slim marketplace plugin payloads) and are never
+launched by Claude Code or Codex. Neither is production-ready, and neither is covered by the
+savings table.
 
 **Lazy MCP Gateway.** A replacement surface for explicitly allowlisted external MCP servers, not
 a wrapper around host built-ins. Configure `SANDO_MCP_GATEWAY_CONFIG` with JSON (or an explicit
@@ -296,7 +298,8 @@ approval and elicitation are intentionally unsupported. The production gate rema
 `insufficient-evidence`, evaluated by `sando context gateway-gate` against a
 `sando-progressive-gateway-evidence/v1` file.
 
-**Provider proxy.** The context/history transformer behind an explicit launcher, for hosts that
+**Provider proxy.** The context/history transformer behind an explicit checkout launcher
+(`packages/sando/bin/sando-proxy`, wrapping `packages/sando/proxy.mjs`), for hosts that
 support a configured local base URL. It archives older tool observations across turns. Codex
 transport is untouched unless you point the client at the proxy's printed local URL:
 
@@ -304,7 +307,7 @@ transport is untouched unless you point the client at the proxy's printed local 
 SANDO_UPSTREAM_URL=https://api.example.test \
 SANDO_PROXY_TRANSFORM=1 \
 SANDO_CONTEXT_POLICY='{"maxHistoryTokens":1000}' \
-/path/to/installed/sando/bin/sando-proxy
+packages/sando/bin/sando-proxy
 ```
 
 Request transformation is off unless `SANDO_PROXY_TRANSFORM=1`; individual transform families can
