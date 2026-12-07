@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createReceipt, normalizeEvent, optimizeToolOutput } from '../src/core.mjs';
+import { readStatusSnapshot } from '../src/statusline.mjs';
 import { appendMetricsRecord, compactMetrics, readMetrics, retentionFromEnv } from '../src/metrics.mjs';
 import { appendProviderUsage, collectProviderUsage, readProviderUsage } from '../src/provider-usage.mjs';
 
@@ -62,9 +63,9 @@ test('inlineDefaultBytes raises the default cap but keeps source at 32 KiB and a
 
 // ---- retention -------------------------------------------------------------------------------------
 
-function metricsRecord(storagePath, { host = 'claude', id, at }) {
+function metricsRecord(storagePath, { host = 'claude', id, at, sessionId = 's' }) {
   const event = normalizeEvent({
-    hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: `output ${id}`, cwd: '/work', event_id: id, session_id: 's',
+    hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: `output ${id}\n${'padding line\n'.repeat(600)}`, cwd: '/work', event_id: id, session_id: sessionId,
   });
   const optimization = optimizeToolOutput({ toolName: 'Bash', output: event.output, cwd: '/work', policy: { redact: false } });
   const receipt = createReceipt({ host, event, optimization });
@@ -159,4 +160,24 @@ test('collectProviderUsage threads retention through to the stored state', (t) =
     host: 'claude', transcriptPath, sessionId: 's', turnId: 't', storagePath, retention: retentionFromEnv({}, 'claude'),
   });
   assert.equal(readProviderUsage(storagePath).records.length, 1);
+});
+
+test('the statusline keeps its session total across compaction; only the host-wide fallback is windowed', (t) => {
+  const dir = directory(t);
+  const metricsPath = path.join(dir, 'metrics.json');
+  const providerUsagePath = path.join(dir, 'provider-usage.json');
+  metricsRecord(metricsPath, { id: 'old-1', at: daysAgo(80), sessionId: 'old-session' });
+  metricsRecord(metricsPath, { id: 'old-2', at: daysAgo(70), sessionId: 'old-session' });
+  metricsRecord(metricsPath, { id: 'live-1', at: daysAgo(3), sessionId: 'live-session' });
+  metricsRecord(metricsPath, { id: 'live-2', at: daysAgo(1), sessionId: 'live-session' });
+  const snapshot = (sessionId) => readStatusSnapshot({ metricsPath, providerUsagePath, host: 'claude', sessionId }).metrics;
+  const sessionBefore = snapshot('live-session');
+  const hostBefore = snapshot(undefined);
+
+  compactMetrics({ storagePath: metricsPath, retention: retentionFromEnv({}, 'claude'), now: NOW });
+  assert.deepEqual(snapshot('live-session'), sessionBefore, 'the session the statusline shows is untouched');
+  assert.equal(snapshot('old-session'), undefined, 'a session that ended beyond retention is gone');
+  const hostAfter = snapshot(undefined);
+  assert.ok(hostAfter.savedTokens < hostBefore.savedTokens && hostAfter.savedTokens === sessionBefore.savedTokens,
+    'without a session id the total covers the retained window');
 });
