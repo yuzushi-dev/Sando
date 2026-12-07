@@ -1,6 +1,6 @@
 {
   "name": "sando",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "description": "Bound repeated tool-output context in Claude Code with deterministic hooks and provider accounting.",
   "author": {
     "name": "Sando contributors"

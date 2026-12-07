@@ -109,7 +109,7 @@ host (Claude PostToolUse hook | Codex shell routing)
   accounting launchers are likewise manual entrypoints. Sando changes no Claude or Codex global
   configuration, and telemetry is off until you choose.
 
-Release notes: [Sando 0.8.4](docs/changelogs/0.8.4.md). Development branch: `main`.
+Release notes: [Sando 0.9.0](docs/changelogs/0.9.0.md). Development branch: `main`.
 Telemetry is off by default — see the [full disclosure](TELEMETRY.md).
 
 API cost estimates require an explicit versioned profile and complete per-request
