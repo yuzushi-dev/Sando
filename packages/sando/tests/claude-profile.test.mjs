@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { createReceipt, normalizeEvent, optimizeToolOutput } from '../src/core.mjs';
+import { createReceipt, normalizeEvent, normalizePolicy, optimizeToolOutput } from '../src/core.mjs';
 import { readStatusSnapshot } from '../src/statusline.mjs';
 import { appendMetricsRecord, compactMetrics, readMetrics, retentionFromEnv } from '../src/metrics.mjs';
 import { appendProviderUsage, collectProviderUsage, readProviderUsage } from '../src/provider-usage.mjs';
@@ -49,16 +50,48 @@ test('repeated-line collapsing is a compression step: default always, compressOn
 });
 
 test('inlineDefaultBytes raises the default cap but keeps source at 32 KiB and an explicit cap in charge', () => {
-  const process = 'row\n'.repeat(5000); // 20 KB
-  const policy = { maxInlineBytes: 16384, redact: false };
-  assert.equal(optimize(process, { inlineDefaultBytes: 16384 }, policy).deliveryBudget, 16384);
-  const source = optimizeToolOutput({
-    toolName: 'Bash', toolInput: { command: 'cat src/main.js' }, output: `${'const a = 1;\n'.repeat(1800)}`, cwd: '/work',
-    policy, inlineDefaultBytes: 16384,
+  const processOutput = 'row\n'.repeat(5000); // 20 KB
+  const defaultPolicy = { redact: false };
+  assert.equal(optimize(processOutput, { inlineDefaultBytes: 16384 }, defaultPolicy).deliveryBudget, 16384);
+  const sourceOutput = `${'const a = 1;\n'.repeat(1800)}`; // ~23 KB
+  const sourceDefault = optimizeToolOutput({
+    toolName: 'Bash', toolInput: { command: 'cat src/main.js' }, output: sourceOutput, cwd: '/work',
+    policy: defaultPolicy, inlineDefaultBytes: 16384,
   });
-  assert.equal(source.deliveryBudget, 32 * 1024, 'a cat of source keeps its 32 KiB class limit');
-  const explicit = optimize(process, { inlineDefaultBytes: 16384 }, { maxInlineBytes: 2048, redact: false });
+  assert.equal(sourceDefault.deliveryBudget, 32 * 1024, 'a cat of source keeps its 32 KiB class limit when maxInlineBytes is absent');
+  const normalizedDefault = normalizePolicy({ redact: false }, { defaultMaxInlineBytes: 16384 });
+  const sourceFromNormalizedDefault = optimizeToolOutput({
+    toolName: 'Bash', toolInput: { command: 'cat src/main.js' }, output: sourceOutput, cwd: '/work',
+    policy: normalizedDefault, inlineDefaultBytes: 16384,
+  });
+  assert.equal(sourceFromNormalizedDefault.deliveryBudget, 32 * 1024, 'normalized policy without explicit maxInlineBytes keeps 32 KiB source class limit');
+  const explicit = optimize(processOutput, { inlineDefaultBytes: 16384 }, { maxInlineBytes: 2048, redact: false });
   assert.equal(explicit.deliveryBudget, 2048);
+});
+
+test('explicit maxInlineBytes of 16384 or 4096 is always treated as custom and overrides source class limit', () => {
+  const sourceOutput = `${'const a = 1;\n'.repeat(1800)}`; // ~23 KB
+  for (const cap of [16384, 4096]) {
+    const raw = optimizeToolOutput({
+      toolName: 'Bash', toolInput: { command: 'cat src/main.js' }, output: sourceOutput, cwd: '/work',
+      policy: { maxInlineBytes: cap, redact: false }, inlineDefaultBytes: 16384,
+    });
+    assert.equal(raw.deliveryBudget, cap, `raw policy maxInlineBytes=${cap} must override source class limit`);
+    assert.ok(Buffer.byteLength(raw.inline) <= cap);
+
+    const normalized = normalizePolicy({ maxInlineBytes: cap, redact: false }, { defaultMaxInlineBytes: 16384 });
+    const fromNormalized = optimizeToolOutput({
+      toolName: 'Bash', toolInput: { command: 'cat src/main.js' }, output: sourceOutput, cwd: '/work',
+      policy: normalized, inlineDefaultBytes: 16384,
+    });
+    assert.equal(fromNormalized.deliveryBudget, cap, `normalized policy maxInlineBytes=${cap} must override source class limit`);
+
+    const defaultHost = optimizeToolOutput({
+      toolName: 'Bash', toolInput: { command: 'cat src/main.js' }, output: sourceOutput, cwd: '/work',
+      policy: normalizePolicy({ maxInlineBytes: cap, redact: false }),
+    });
+    assert.equal(defaultHost.deliveryBudget, cap, `default-host policy maxInlineBytes=${cap} must override source class limit`);
+  }
 });
 
 // ---- retention -------------------------------------------------------------------------------------
@@ -99,14 +132,84 @@ test('appending never prunes: only compactMetrics does, and only for the retaine
 test('compaction runs at most once a day and appends after it still land', (t) => {
   const storagePath = path.join(directory(t), 'metrics.json');
   const retention = retentionFromEnv({}, 'claude');
+  metricsRecord(storagePath, { id: 'live', at: NOW });
   metricsRecord(storagePath, { id: 'a', at: daysAgo(40) });
   assert.equal(compactMetrics({ storagePath, retention, now: NOW }), 1);
   metricsRecord(storagePath, { id: 'b', at: daysAgo(45) });
   assert.equal(compactMetrics({ storagePath, retention, now: new Date(NOW.getTime() + 3_600_000) }), undefined, 'not due yet');
-  assert.equal(readMetrics(storagePath).records.length, 1);
+  assert.equal(readMetrics(storagePath).records.length, 2);
   assert.equal(compactMetrics({ storagePath, retention, now: new Date(NOW.getTime() + 2 * DAY) }), 1, 'due again after a day');
   metricsRecord(storagePath, { id: 'c', at: new Date(NOW.getTime() + 2 * DAY) });
-  assert.equal(readMetrics(storagePath).records.length, 1);
+  assert.equal(readMetrics(storagePath).records.length, 2);
+});
+
+test('forward clock jump never prunes records newer than newest record minus retention', (t) => {
+  const storagePath = path.join(directory(t), 'metrics.json');
+  const retention = retentionFromEnv({}, 'claude');
+  metricsRecord(storagePath, { id: 'ancient', at: daysAgo(90) });
+  metricsRecord(storagePath, { id: 'recent-1', at: daysAgo(10) });
+  metricsRecord(storagePath, { id: 'recent-2', at: daysAgo(1) });
+  const farFuture = new Date(NOW.getTime() + 5 * 365 * DAY);
+  const dropped = compactMetrics({ storagePath, retention, now: farFuture });
+  assert.equal(dropped, 1, 'only records older than newest - retention are pruned');
+  assert.deepEqual(readMetrics(storagePath).records.map(({ at }) => at.slice(0, 10)).sort(), ['2026-11-27', '2026-12-06']);
+
+  // Second compaction with only recent records still under a forward jump drops nothing.
+  const evenFurther = new Date(farFuture.getTime() + 2 * DAY);
+  assert.equal(compactMetrics({ storagePath, retention, now: evenFurther }), 0);
+  assert.equal(readMetrics(storagePath).records.length, 2);
+});
+
+test('compaction failure records backoff so subsequent calls do not re-read corrupt state until the interval elapses', (t) => {
+  const storagePath = path.join(directory(t), 'metrics.json');
+  const retention = retentionFromEnv({}, 'claude');
+  metricsRecord(storagePath, { id: 'live', at: NOW });
+  fs.appendFileSync(`${storagePath}.journal`, 'not-valid-json\n');
+
+  assert.throws(() => compactMetrics({ storagePath, retention, now: NOW }), /metrics journal is invalid/);
+  assert.ok(fs.existsSync(`${storagePath}.compaction-failed`), 'backoff marker is recorded on failure');
+
+  // Within the backoff window, compactMetrics backs off and returns undefined without re-reading the corrupt journal.
+  assert.equal(compactMetrics({ storagePath, retention, now: new Date(NOW.getTime() + 3_600_000) }), undefined);
+
+  // After the interval elapses, it retries and throws again while still corrupt.
+  const nextDay = new Date(NOW.getTime() + 25 * 3_600_000);
+  assert.throws(() => compactMetrics({ storagePath, retention, now: nextDay }), /metrics journal is invalid/);
+
+  // Once the journal is fixed and the interval elapses, compaction succeeds and removes the backoff marker.
+  fs.rmSync(`${storagePath}.journal`, { force: true });
+  const repairedDay = new Date(nextDay.getTime() + 25 * 3_600_000);
+  assert.equal(compactMetrics({ storagePath, retention, now: repairedDay }), 0);
+  assert.equal(fs.existsSync(`${storagePath}.compaction-failed`), false, 'backoff marker cleared after recovery');
+});
+
+test('readMetrics stays consistent across concurrent compaction', async (t) => {
+  const dir = directory(t);
+  const storagePath = path.join(dir, 'metrics.json');
+  metricsRecord(storagePath, { id: 'kept-1', at: daysAgo(1) });
+  metricsRecord(storagePath, { id: 'kept-2', at: NOW });
+  const metricsModule = path.resolve(import.meta.dirname, '../src/metrics.mjs');
+  const workerScript = `
+    import { compactMetrics, retentionFromEnv } from ${JSON.stringify(metricsModule)};
+    const retention = retentionFromEnv({}, 'claude');
+    let t = Date.parse('2026-12-08T12:00:00.000Z');
+    for (let i = 0; i < 20; i += 1) {
+      t += 2 * 24 * 60 * 60 * 1000;
+      compactMetrics({ storagePath: ${JSON.stringify(storagePath)}, retention, now: new Date(t) });
+    }
+  `;
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', workerScript], { stdio: 'inherit' });
+  let reads = 0;
+  while (child.exitCode === null) {
+    const state = readMetrics(storagePath);
+    assert.equal(state.records.length, 2, `read #${reads} saw inconsistent record count`);
+    reads += 1;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  const exitCode = await new Promise((resolve) => (child.exitCode !== null ? resolve(child.exitCode) : child.once('exit', resolve)));
+  assert.equal(exitCode, 0);
+  assert.ok(reads > 0);
 });
 
 test('a crash between the snapshot write and the journal restart loses and double-counts nothing', (t) => {

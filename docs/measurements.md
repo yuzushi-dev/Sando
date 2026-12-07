@@ -78,12 +78,19 @@ had run, with nothing to mark the omission. Two machines and two models, `gpt-5.
 
 ## Caps, by content class
 
-| class | inline cap |
-|---|---|
-| source | 32 KB |
-| structured data | 8 KB |
-| logs and bulk | 4 KB |
-| process output | 4 KB |
+| class | Codex / default cap | Claude cap (0.9.0+) |
+|---|---|---|
+| source | 32 KiB | 32 KiB |
+| structured data | 8 KiB | 16 KiB |
+| logs and bulk | 4 KiB | 16 KiB |
+| process output | 4 KiB | 16 KiB |
+
+On Claude (0.9.0+), output at or under the cap is passed through untouched (no `updatedToolOutput`,
+no artifact) unless Sando has a secret to redact or ANSI escape sequences to strip, and repeated-line
+or over-wide-line rules apply only once the output exceeds the cap. A Bash result Claude already
+persisted (`persistedOutputPath`) is left alone when its preview is clean; if a secret appears in the
+preview, the preview is redacted, bounded (with an artifact when over cap), and recorded. An explicit
+`SANDO_POLICY` `maxInlineBytes` always wins (including when equal to `16384` or `4096`).
 
 The artifact holding the full content is written with mode `0600` and its SHA-256 matches the
 original. Recovery is bounded and can target a line range. An artifact is capped at 1 MiB by
@@ -108,7 +115,9 @@ The two surfaces also carry different weight. Measured across the results each o
 | Codex shell | 78.5M tokens, 91.9% ceiling | 28.1M tokens, 95.5% ceiling |
 
 External `mcp__*` results are excluded from the Claude rows above: they were measured on 0.6.x, where the
-hook returned early on them, so they were never bounded. That exclusion cost machine B 10.5 points, because
+hook returned early on them, so they were never bounded, and before 0.9.0 narrowed the hook matcher
+to `^(Bash|PowerShell|mcp__.*)$` and raised the Claude cap to 16 KiB (leaving under-cap and clean
+persisted outputs untouched). That exclusion cost machine B 10.5 points, because
 its MCP traffic is large and highly compressible. From 0.7.1 the hook bounds their text blocks
 (`updatedMCPToolOutput`) and they are recoverable through `sando_artifact_get`, but the Claude rows have
 not been re-measured: pending re-measurement. No figure here includes MCP results.

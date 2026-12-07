@@ -60,6 +60,38 @@ test('copied bundles run without the repository package source', (t) => {
   }
 });
 
+test('copied Claude bundle rewrites over-cap Bash output and writes an artifact without repository source', (t) => {
+  const cache = fs.mkdtempSync('/tmp/sando-claude-bundle-');
+  t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
+  const destination = path.join(cache, 'claude');
+  const workspace = path.join(cache, 'work');
+  fs.cpSync(path.join(root, 'adapters/claude/sando'), destination, { recursive: true });
+  fs.mkdirSync(workspace, { recursive: true });
+  const large = Array.from({ length: 5000 }, (_, index) => `line-${index + 1}`).join('\n');
+  assert.ok(Buffer.byteLength(large) > 16 * 1024);
+  const result = spawnSync(process.execPath, [path.join(destination, 'hooks/post-tool-use.mjs')], {
+    input: JSON.stringify({
+      hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'seq 1 5000' },
+      tool_response: { stdout: large, stderr: '', interrupted: false, isImage: false }, cwd: workspace,
+    }),
+    encoding: 'utf8',
+    env: {
+      ...process.env, HOME: cache, XDG_STATE_HOME: path.join(cache, 'state'), XDG_CONFIG_HOME: path.join(cache, 'config'),
+      CLAUDE_PROJECT_DIR: workspace, DO_NOT_TRACK: '1', SANDO_METRICS_PATH: path.join(cache, 'claude.metrics.json'),
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.hookSpecificOutput.hookEventName, 'PostToolUse');
+  const delivered = output.hookSpecificOutput.updatedToolOutput;
+  assert.ok(Buffer.byteLength(delivered.stdout) <= 16 * 1024);
+  assert.match(delivered.stdout, /recover: sando_artifact_get ref=sando:sha256:/);
+  const artifactDir = path.join(workspace, '.sando/sando/artifacts');
+  const files = fs.readdirSync(artifactDir);
+  assert.equal(files.length, 1);
+  assert.equal(fs.readFileSync(path.join(artifactDir, files[0]), 'utf8'), large);
+});
+
 test('copied bundles expose a standalone JSON metrics report launcher', (t) => {
   const cache = fs.mkdtempSync('/tmp/sando-report-cache-');
   t.after(() => fs.rmSync(cache, { recursive: true, force: true }));

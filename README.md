@@ -28,13 +28,15 @@ TypeSafe shadow judge is measurement-only and never changes the request.
 | Surface | Reduction | Measured over | Reproduce |
 |---|---|---|---|
 | Codex shell output | **90.9%** (78.5M → 7.2M tokens) | 40,000+ recorded results | `node scripts/bench-codex-shell.mjs` |
-| Claude `PostToolUse` tool results | **14.5% – 18.9%** | two machines | [`docs/measurements.md`](docs/measurements.md) |
+| Claude `PostToolUse` tool results (0.6.x, 4 KiB cap) | **14.5% – 18.9%** | two machines | [`docs/measurements.md`](docs/measurements.md) |
 | Files fitting a 200,000-token window | **~2.4x more** (2.39x–2.44x) | any git checkout | `node scripts/bench-reduction.mjs` |
 
 These are output reductions, one tool result at a time. What a session costs also depends on
-prompt-cache economics, which these numbers do not model. On Claude, text blocks of external
-`mcp__*` results are now bounded too, and recoverable with `sando_artifact_get`; the published
-numbers were measured before that and exclude them. Method and per-corpus variation:
+prompt-cache economics, which these numbers do not model. The Claude figures above were measured on
+0.6.x (at the 4 KiB cap across all tools, excluding external `mcp__*` results). Since 0.9.0,
+Claude's `PostToolUse` hook targets `Bash`, `PowerShell`, and external `mcp__*` results with a
+16 KiB cap, leaving under-cap output and clean natively persisted Bash outputs untouched; those
+changes have not been re-measured yet. Method and per-corpus variation:
 [`docs/measurements.md`](docs/measurements.md).
 
 ## Install
@@ -48,6 +50,12 @@ step.
 ```text
 /plugin marketplace add yuzushi-dev/yuzushi-plugins
 /plugin install sando@yuzushi
+```
+
+To load the Claude plugin locally from a git checkout (the nested `marketplace.json` was removed in 0.9.0):
+
+```bash
+claude --plugin-dir adapters/claude/sando
 ```
 
 **Codex**:
@@ -69,18 +77,30 @@ Approval is untouched — Codex handles that through a separate `PermissionReque
 
 ## What you get
 
-- **Bounded tool results.** Every result is capped by content kind before the model sees it.
+- **Bounded tool results.** Results over the cap are bounded by content kind before the model sees
+  them (16 KiB default on Claude for `Bash`, `PowerShell`, and `mcp__*`; 4 KiB on Codex/proxy;
+  32 KiB for source). On Claude, output at or under the cap and clean natively persisted Bash
+  results (`persistedOutputPath`) are passed through untouched unless redaction or ANSI stripping
+  applies; a secret in a persisted preview is still redacted, bounded with an artifact when over
+  cap, and recorded.
 - **Nothing is lost.** Full bytes go to a content-addressed store with a verified hash; the
   bounded result carries the command to fetch back whatever was cut.
 - **The answer survives the cut.** `npm test` here prints 595 test results across two summary
-  blocks, 120 KB in total. Bounded, the model sees 4 KB and still answers *585 passed, 0 failed*,
-  because the totals are salvaged out of the elided middle. Before that salvage existed, the same
-  model read the surviving block and answered *100 passed*, with nothing to mark the omission.
-- **Secrets redacted first,** with project-local detectors in `.sando/redaction.json`.
+  blocks, 120 KB in total. Bounded to the cap (4 KB on Codex/default, 16 KiB on Claude), the model
+  still answers *585 passed, 0 failed*, because the totals are salvaged out of the elided middle.
+  Before that salvage existed, the same model read the surviving block and answered *100 passed*,
+  with nothing to mark the omission.
+- **Secrets redacted first,** with project-local detectors in `.sando/redaction.json`. On Claude,
+  only `Bash`, `PowerShell`, and `mcp__*` are hooked (`Read`/`Write`/`Edit` are intentionally
+  unhooked), and for natively persisted Bash outputs only the ~30,000-character preview passed to
+  the hook is scanned while Claude's raw persisted file remains readable via `Read` (pre-existing
+  on 0.8.4).
 - **Composes, doesn't compete.** It acts on tool results only, so it stacks with output filters
   or scope rules.
 - **Accounting you can check.** Provider-reported tokens and mechanical trimming are recorded
-  separately; mechanical reduction is never turned into a provider-billing claim.
+  separately; mechanical reduction is never turned into a provider-billing claim. On Claude,
+  `metrics.json` (with its journal) and `provider-usage.json` retain 30 days of records by default,
+  configurable via `SANDO_RETENTION_DAYS` (`1` to `3650`).
 
 ## Architecture in brief
 

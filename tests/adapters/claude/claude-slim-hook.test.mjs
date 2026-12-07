@@ -132,6 +132,18 @@ test('an explicit SANDO_POLICY inline cap wins over the Claude default', (t) => 
     response: bash(numbered(2800)), env: { SANDO_POLICY: JSON.stringify({ mode: 'apply', maxInlineBytes: 1024 }) },
   });
   assert.ok(bytes(output.hookSpecificOutput.updatedToolOutput.stdout) <= 1024);
+
+  // Explicit 16384 or 4096 must also override the 32 KiB source class limit on `cat src/main.js`.
+  const source = 'const value = 1234567890;\n'.repeat(900); // ~23 KB: over 16 KiB, under 32 KiB
+  assert.ok(bytes(source) > CAP && bytes(source) < 32 * 1024);
+  assert.deepEqual(run(t, { command: 'cat src/main.js', response: bash(source) }).output, {}, 'absent maxInlineBytes keeps 32 KiB source limit');
+  for (const cap of [16384, 4096]) {
+    const res = run(t, {
+      command: 'cat src/main.js', response: bash(source),
+      env: { SANDO_POLICY: JSON.stringify({ mode: 'apply', maxInlineBytes: cap }) },
+    });
+    assert.ok(bytes(res.output.hookSpecificOutput.updatedToolOutput.stdout) <= cap, `explicit ${cap} must cap cat of source`);
+  }
 });
 
 test('MCP text over the cap is bounded; text under it is left alone', (t) => {
@@ -160,9 +172,19 @@ test('MCP blocks that are each under the cap but together over the aggregate are
   assert.ok(bytes(delivered[0].text) <= CAP);
 });
 
-test('PostToolUse only fires for Bash and MCP tools, so Read and Grep never reach the hook', () => {
+test('PostToolUse matcher is anchored and fires for Bash, PowerShell, and MCP tools only', (t) => {
   const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks/hooks.json'), 'utf8'));
   const [entry] = hooks.hooks.PostToolUse;
-  assert.equal(entry.matcher, 'Bash|mcp__.*');
-  for (const name of ['Read', 'Grep', 'Glob', 'Edit']) assert.equal(new RegExp(`^(?:${entry.matcher})$`).test(name), false, name);
+  assert.equal(entry.matcher, '^(Bash|PowerShell|mcp__.*)$');
+  const matcher = new RegExp(entry.matcher);
+  for (const name of ['Bash', 'PowerShell', 'mcp__claude_ai_Atlassian__getConfluencePage']) {
+    assert.equal(matcher.test(name), true, name);
+  }
+  for (const name of ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'MyBash', 'BashExtra', 'foo_mcp__bar']) {
+    assert.equal(matcher.test(name), false, name);
+  }
+  const large = numbered(4500);
+  const { output } = run(t, { toolName: 'PowerShell', command: '1..4500', response: bash(large) });
+  assert.ok(bytes(output.hookSpecificOutput.updatedToolOutput.stdout) <= CAP);
+  assert.match(output.hookSpecificOutput.updatedToolOutput.stdout, /recover: sando_artifact_get ref=sando:sha256:/);
 });

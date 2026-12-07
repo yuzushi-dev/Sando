@@ -82,3 +82,29 @@ test('Claude Stop hook applies the 30-day retention to provider usage and metric
   assert.deepEqual(readMetrics(metricsPath).records.map(({ host }) => host).sort(), ['claude', 'codex']);
   assert.equal(JSON.parse(fs.readFileSync(metricsPath, 'utf8')).records.length, 2, 'snapshot holds the retained records');
 });
+
+test('Claude Stop hook logs metrics compaction failure once to stderr and backs off on subsequent Stops', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-claude-compact-fail-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const transcriptPath = path.join(directory, 'transcript.jsonl');
+  fs.writeFileSync(transcriptPath, `${JSON.stringify({
+    type: 'assistant', uuid: 'assistant-1', timestamp: new Date().toISOString(),
+    message: { usage: { input_tokens: 10, output_tokens: 2 } },
+  })}\n`);
+  const metricsPath = path.join(directory, 'metrics.json');
+  fs.writeFileSync(metricsPath, JSON.stringify({ schema: 'sando-metrics/v1', version: 1, timezone: 'UTC', records: [] }));
+  fs.writeFileSync(`${metricsPath}.journal`, 'corrupt-journal-header\n');
+
+  const input = JSON.stringify({
+    hook_event_name: 'Stop', session_id: 'claude-session', turn_id: 'turn-1', transcript_path: transcriptPath,
+  });
+  const first = spawnSync(process.execPath, [hook], { input, encoding: 'utf8', env: isolatedEnv(directory) });
+  assert.equal(first.status, 0);
+  assert.deepEqual(JSON.parse(first.stdout), {});
+  assert.match(first.stderr, /sando metrics compaction failed:.*metrics journal is invalid/);
+
+  const second = spawnSync(process.execPath, [hook], { input, encoding: 'utf8', env: isolatedEnv(directory) });
+  assert.equal(second.status, 0);
+  assert.deepEqual(JSON.parse(second.stdout), {});
+  assert.equal(second.stderr, '', 'subsequent Stop within backoff window must not log or re-read corrupt journal');
+});

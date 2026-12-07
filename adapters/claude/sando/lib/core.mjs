@@ -329,10 +329,27 @@ export function estimateTokens(text) {
   return text.length === 0 ? 0 : Math.ceil(Buffer.byteLength(text) / 4);
 }
 
-export function normalizePolicy(policy = {}) {
+const EXPLICIT_POLICY_FIELDS = new WeakMap();
+
+function explicitPolicyFields(policy) {
+  if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return new Set();
+  const remembered = EXPLICIT_POLICY_FIELDS.get(policy);
+  if (remembered) return new Set(remembered);
+  return new Set(Object.keys(policy).filter((key) => policy[key] !== undefined));
+}
+
+export function normalizePolicy(policy = {}, { defaultMaxInlineBytes } = {}) {
   if (!policy || typeof policy !== 'object' || Array.isArray(policy)
     || Object.keys(policy).some((key) => !POLICY_FIELDS.has(key))) throw new Error('invalid policy');
-  const result = { ...DEFAULT_POLICY, ...policy };
+  const explicit = explicitPolicyFields(policy);
+  const defaults = defaultMaxInlineBytes === undefined
+    ? DEFAULT_POLICY
+    : { ...DEFAULT_POLICY, maxInlineBytes: defaultMaxInlineBytes };
+  const overrides = EXPLICIT_POLICY_FIELDS.has(policy)
+    ? Object.fromEntries([...explicit].map((key) => [key, policy[key]]))
+    : policy;
+  const result = { ...defaults, ...overrides };
+  if (result.maxInlineBytes === undefined) result.maxInlineBytes = defaults.maxInlineBytes;
   result.headBytes = result.headBytes ?? Math.floor(result.maxInlineBytes * 0.6);
   result.tailBytes = result.tailBytes ?? Math.floor(result.maxInlineBytes * 0.25);
   if (!['apply', 'dry-run', 'observe'].includes(result.mode)
@@ -343,6 +360,7 @@ export function normalizePolicy(policy = {}) {
     || result.headBytes + result.tailBytes > result.maxInlineBytes
     || !Number.isInteger(result.maxColumns) || result.maxColumns < 1 || result.maxColumns > 1_048_576
     || typeof result.redact !== 'boolean') throw new Error('invalid policy');
+  EXPLICIT_POLICY_FIELDS.set(result, explicit);
   return result;
 }
 
@@ -353,7 +371,13 @@ export function optimizeToolOutput({
 } = {}) {
   if (typeof toolName !== 'string' || !toolName.trim() || toolName.length > 128) throw new Error('toolName is invalid');
   if (typeof cwd !== 'string' || !cwd) throw new Error('cwd is invalid');
-  const normalizedPolicy = normalizePolicy(policy);
+  const explicitFields = explicitPolicyFields(policy);
+  const normalizedPolicy = normalizePolicy(
+    policy,
+    inlineDefaultBytes !== undefined && !explicitFields.has('maxInlineBytes')
+      ? { defaultMaxInlineBytes: inlineDefaultBytes }
+      : undefined,
+  );
   const input = textOutput(output);
   const name = toolName.toLowerCase();
   const { sourceClass, selector: detectedSelector } = resolveSourceClass({ toolName, toolInput });
@@ -364,15 +388,13 @@ export function optimizeToolOutput({
 
   if (sourceClass === 'source' || sourceClass === 'structured-data') {
     const classLimit = SOURCE_CLASS_LIMITS[sourceClass];
-    // `inlineDefaultBytes` lets a host raise the default cap without making it look like an explicit
-    // user value (which would switch the per-class limits off); a policy equal to it is still "default".
-    const hasCustomInline = policy !== undefined && policy !== null
-      && Object.hasOwn(policy, 'maxInlineBytes')
-      && policy.maxInlineBytes !== (inlineDefaultBytes ?? DEFAULT_POLICY.maxInlineBytes);
+    // Only the absence of `maxInlineBytes` means default; an explicit policy value (even when equal
+    // to 16384 or 4096) always overrides the per-class limit.
+    const hasCustomInline = explicitFields.has('maxInlineBytes');
     if (!hasCustomInline) {
       baseInlineBudget = Math.max(classLimit.maxInlineBytes, inlineDefaultBytes ?? 0);
-      if (!policy || !Object.hasOwn(policy, 'headBytes')) baseHeadBytes = Math.floor(baseInlineBudget * classLimit.headBytes / classLimit.maxInlineBytes);
-      if (!policy || !Object.hasOwn(policy, 'tailBytes')) baseTailBytes = Math.floor(baseInlineBudget * classLimit.tailBytes / classLimit.maxInlineBytes);
+      if (!explicitFields.has('headBytes')) baseHeadBytes = Math.floor(baseInlineBudget * classLimit.headBytes / classLimit.maxInlineBytes);
+      if (!explicitFields.has('tailBytes')) baseTailBytes = Math.floor(baseInlineBudget * classLimit.tailBytes / classLimit.maxInlineBytes);
     }
   }
   const derivedLineCount = lineCount ?? (name === 'read' ? input.split(/\r?\n/).length : lineCount);

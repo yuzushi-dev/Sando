@@ -17,7 +17,11 @@ try {
       retention,
     });
     // Metrics retention lives here, not in the PostToolUse hook: that one stays an O(1) append.
-    try { compactMetrics({ storagePath: defaultMetricsPath(), retention }); } catch { /* housekeeping only */ }
+    try {
+      compactMetrics({ storagePath: defaultMetricsPath(), retention });
+    } catch (error) {
+      process.stderr.write(`sando metrics compaction failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
   }
 } catch {
   // Telemetry must never stop the host.

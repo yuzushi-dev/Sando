@@ -22,10 +22,10 @@ function tmp(t, label) {
   return dir;
 }
 
-function runHook(input, cwd) {
+function runHook(input, cwd, extraEnv = {}) {
   const result = spawnSync(process.execPath, [runner], {
     input: JSON.stringify({ hook_event_name: 'PostToolUse', cwd, ...input }), encoding: 'utf8',
-    env: { ...process.env, DO_NOT_TRACK: '1', SANDO_METRICS_PATH: path.join(cwd, 'metrics.json') },
+    env: { ...process.env, DO_NOT_TRACK: '1', SANDO_METRICS_PATH: path.join(cwd, 'metrics.json'), ...extraEnv },
   });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
@@ -161,4 +161,33 @@ test('end to end: a bounded MCP result is recovered through the sando_artifact_g
   const message = JSON.parse(result.stdout.trim().split('\n')[0]);
   assert.equal(message.result.isError, false);
   assert.ok(message.result.content[0].text.startsWith(big.split('\n').slice(0, 3).join('\n')));
+});
+
+test('MCP multi-block responses are not fused and emit no updatedMCPToolOutput when deliver declines', (t) => {
+  const cwd = tmp(t, 'mcp-no-fuse');
+  const chunk = (label) => Array.from({ length: 450 }, (_, i) => `${label}-${i} ${'a'.repeat(35)}`).join('\n'); // ~20 KB each
+  const blocks = [{ type: 'text', text: chunk('first') }, { type: 'text', text: chunk('second') }]; // ~40 KB total > 32 KB aggregate
+  // Raised explicit cap: joined text (~40 KB) is under 64 KiB, so nothing is compressed and deliver declines.
+  const clean = runHook(
+    { tool_name: MCP_TOOL, tool_response: blocks },
+    cwd,
+    { SANDO_POLICY: JSON.stringify({ mode: 'apply', maxInlineBytes: 65536 }) },
+  );
+  assert.deepEqual(clean, {}, 'must return no updatedMCPToolOutput when nothing is compressed or redacted');
+  assert.equal(fs.existsSync(path.join(cwd, '.sando')), false);
+
+  // If one block holds a secret under the same raised cap, redact in place without fusing blocks.
+  const withSecret = [
+    { type: 'text', text: `password=secret-in-block-1\n${chunk('first')}` },
+    { type: 'text', text: chunk('second') },
+  ];
+  const redacted = runHook(
+    { tool_name: MCP_TOOL, tool_response: withSecret },
+    cwd,
+    { SANDO_POLICY: JSON.stringify({ mode: 'apply', maxInlineBytes: 65536 }) },
+  );
+  const delivered = redacted.hookSpecificOutput.updatedMCPToolOutput;
+  assert.equal(delivered.length, 2, 'must not fuse blocks when only redacting and not compressing');
+  assert.doesNotMatch(delivered[0].text, /secret-in-block-1/);
+  assert.equal(delivered[1].text, withSecret[1].text);
 });

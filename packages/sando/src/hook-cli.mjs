@@ -74,9 +74,7 @@ function hookPolicy(env, host) {
     ? JSON.parse(env.SANDO_POLICY)
     : { mode: env.SANDO_MODE || (host === 'claude' ? 'apply' : 'observe') };
   if (/^(1|true|yes)$/i.test(env.SANDO_OBSERVE_ONLY || '')) policy.mode = 'observe';
-  if (host === 'claude' && policy && typeof policy === 'object' && !Array.isArray(policy)
-    && !Object.hasOwn(policy, 'maxInlineBytes')) policy.maxInlineBytes = CLAUDE_INLINE_BYTES;
-  return normalizePolicy(policy);
+  return normalizePolicy(policy, host === 'claude' ? { defaultMaxInlineBytes: CLAUDE_INLINE_BYTES } : undefined);
 }
 
 // On Claude the artifact store lives under CLAUDE_PROJECT_DIR when it is set, so a `cd` into a
@@ -162,14 +160,18 @@ function boundMcpContent({ event, input, policy, env }) {
   const boundedBytes = bounded.reduce((sum, optimization) => sum + Buffer.byteLength(optimization.inline), 0);
   if (textBlocks.length > 1 && boundedBytes > MCP_AGGREGATE_BYTES) {
     const joined = textBlocks.map((block) => block.text).join('\n');
-    const merged = deliver(joined, optimizeText(joined));
-    let placed = false;
-    return response.flatMap((block) => {
-      if (!isText(block)) return [block];
-      if (placed) return [];
-      placed = true;
-      return [{ ...block, text: merged }];
-    });
+    const mergedOptimization = optimizeText(joined);
+    if (Buffer.byteLength(mergedOptimization.inline) < Buffer.byteLength(joined)) {
+      const merged = deliver(joined, mergedOptimization);
+      if (!changed) return undefined;
+      let placed = false;
+      return response.flatMap((block) => {
+        if (!isText(block)) return [block];
+        if (placed) return [];
+        placed = true;
+        return [{ ...block, text: merged }];
+      });
+    }
   }
   let index = 0;
   const blocks = response.map((block) => {

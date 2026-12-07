@@ -17,6 +17,7 @@ const STALE_LOCK_MS = 30_000;
 const COMPACTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const JOURNAL_COMPACTION_BYTES = 1024 * 1024;
 const SNAPSHOT_TAIL_BYTES = 512;
+const READ_CONSISTENCY_ATTEMPTS = 5;
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -488,9 +489,17 @@ export function defaultMetricsPath(env = process.env) {
   return path.join(stateHome, 'sando', 'metrics.json');
 }
 
-export function readMetrics(storagePath = defaultMetricsPath(), { timezone } = {}) {
-  const filePath = resolvePath(storagePath);
-  const requestedTimezone = timezone === undefined ? undefined : validateTimezone(timezone);
+function snapshotIdentity(filePath) {
+  const stat = fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.dev}:${stat.ino}:${stat.mtimeNs}` : null;
+}
+
+function journalIdentity(filePath) {
+  const stat = fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.dev}:${stat.ino}` : null;
+}
+
+function readMetricsUnlocked(filePath, journalPath, requestedTimezone) {
   let state;
   if (fs.existsSync(filePath)) {
     assertRegularFile(filePath);
@@ -499,7 +508,6 @@ export function readMetrics(storagePath = defaultMetricsPath(), { timezone } = {
     catch { throw new Error('metrics state is invalid'); }
     state = validateState(value, requestedTimezone);
   }
-  const journalPath = journalPathFor(filePath);
   if (fs.existsSync(journalPath)) {
     const journal = readJournal(journalPath);
     if (requestedTimezone && requestedTimezone !== journal.header.timezone) throw new Error('metrics timezone mismatch');
@@ -509,6 +517,33 @@ export function readMetrics(storagePath = defaultMetricsPath(), { timezone } = {
   }
   state ??= emptyState(requestedTimezone || defaultTimezone());
   return validateState(state, requestedTimezone);
+}
+
+export function readMetrics(storagePath = defaultMetricsPath(), { timezone } = {}) {
+  const filePath = resolvePath(storagePath);
+  const journalPath = journalPathFor(filePath);
+  const requestedTimezone = timezone === undefined ? undefined : validateTimezone(timezone);
+  if (!fs.existsSync(filePath) && !fs.existsSync(journalPath)) {
+    return emptyState(requestedTimezone || defaultTimezone());
+  }
+  for (let attempt = 0; attempt < READ_CONSISTENCY_ATTEMPTS; attempt += 1) {
+    const snapshotBefore = snapshotIdentity(filePath);
+    const journalBefore = journalIdentity(journalPath);
+    let state;
+    try {
+      state = readMetricsUnlocked(filePath, journalPath, requestedTimezone);
+    } catch (error) {
+      if (attempt + 1 < READ_CONSISTENCY_ATTEMPTS
+        && (snapshotBefore !== snapshotIdentity(filePath) || journalBefore !== journalIdentity(journalPath))) {
+        continue;
+      }
+      throw error;
+    }
+    if (snapshotBefore === snapshotIdentity(filePath) && journalBefore === journalIdentity(journalPath)) {
+      return state;
+    }
+  }
+  return withLock(`${filePath}.lock`, () => readMetricsUnlocked(filePath, journalPath, requestedTimezone));
 }
 
 function providerSavings(providerUsage) {
@@ -614,11 +649,51 @@ function snapshotPrunedAt(filePath) {
   }
 }
 
+function compactionBackoffPathFor(filePath) {
+  return `${filePath}.compaction-failed`;
+}
+
+function readCompactionBackoff(backoffPath) {
+  if (!fs.existsSync(backoffPath)) return undefined;
+  assertRegularFile(backoffPath);
+  try {
+    const value = JSON.parse(fs.readFileSync(backoffPath, 'utf8'));
+    const attemptedAt = typeof value?.attemptedAt === 'string' ? Date.parse(value.attemptedAt) : Number.NaN;
+    return Number.isFinite(attemptedAt) ? attemptedAt : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCompactionBackoff(backoffPath, at, error) {
+  atomicWrite(backoffPath, {
+    attemptedAt: at.toISOString(),
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+function clearCompactionBackoff(backoffPath) {
+  fs.rmSync(backoffPath, { force: true });
+}
+
 function compactionDue(filePath, journalPath, nowMs) {
   const journal = fs.lstatSync(journalPath, { throwIfNoEntry: false });
   if (journal && journal.size > JOURNAL_COMPACTION_BYTES) return true;
   const prunedAt = snapshotPrunedAt(filePath);
   return prunedAt === undefined || nowMs - prunedAt >= COMPACTION_INTERVAL_MS || nowMs < prunedAt;
+}
+
+function retentionCutoff(records, host, maxAgeMs, nowMs) {
+  let newestMs = -Infinity;
+  for (const record of records) {
+    if (record.host !== host) continue;
+    const atMs = Date.parse(record.at);
+    if (Number.isFinite(atMs) && atMs > newestMs) newestMs = atMs;
+  }
+  if (!Number.isFinite(newestMs)) return undefined;
+  // Anchor the retention window to the newest record (capped by now) so a forward or backward
+  // clock jump never prunes records newer than (newest record - retention).
+  return Math.min(newestMs, nowMs) - maxAgeMs;
 }
 
 function resetJournal(journalPath, timezone) {
@@ -632,14 +707,17 @@ function resetJournal(journalPath, timezone) {
   syncDirectory(path.dirname(journalPath));
 }
 
-// Snapshot first, journal second: if the process dies in between, the journal still holds records
-// that are already in the snapshot, and mergeJournalRecords drops them by event key, so nothing is
-// lost or counted twice. Both files are replaced by rename, so a concurrent reader sees either
-// the old or the new file, never a partial one.
+// Snapshot first, journal second, both replaced by rename: if the process dies in between, the
+// journal still holds records already folded into the snapshot and mergeJournalRecords deduplicates
+// them by event key. Across both files, readMetrics checks that neither file's identity changed
+// during the read (retrying, then falling back to the lock), so a concurrent reader never combines
+// an old snapshot with a newly reset empty journal.
 function compactMetricsLocked(filePath, journalPath, { maxAgeMs, host }, now) {
-  const state = readMetrics(filePath);
-  const cutoff = now.getTime() - maxAgeMs;
-  const records = state.records.filter((record) => record.host !== host || Date.parse(record.at) >= cutoff);
+  const state = readMetricsUnlocked(filePath, journalPath);
+  const cutoff = retentionCutoff(state.records, host, maxAgeMs, now.getTime());
+  const records = cutoff === undefined
+    ? state.records
+    : state.records.filter((record) => record.host !== host || Date.parse(record.at) >= cutoff);
   atomicWrite(filePath, {
     schema: state.schema, version: state.version, timezone: state.timezone, records, prunedAt: now.toISOString(),
   });
@@ -673,14 +751,28 @@ export function compactMetrics({ storagePath = defaultMetricsPath(), retention, 
     || typeof retention.host !== 'string' || !retention.host) throw new Error('metrics retention is invalid');
   const filePath = resolvePath(storagePath);
   const journalPath = journalPathFor(filePath);
+  const backoffPath = compactionBackoffPathFor(filePath);
   if (!fs.existsSync(filePath) && !fs.existsSync(journalPath)) return undefined;
   ensureDirectory(path.dirname(filePath));
   assertRegularFile(journalPath);
   const at = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(at.getTime())) throw new Error('timestamp is invalid');
   return withLock(`${filePath}.lock`, () => {
-    if (!fs.existsSync(filePath)) atomicWrite(filePath, emptyState(readJournalHeader(journalPath).header.timezone));
-    return compactionDue(filePath, journalPath, at.getTime())
-      ? compactMetricsLocked(filePath, journalPath, retention, at) : undefined;
+    const failedAt = readCompactionBackoff(backoffPath);
+    const nowMs = at.getTime();
+    if (failedAt !== undefined && nowMs >= failedAt && nowMs - failedAt < COMPACTION_INTERVAL_MS) {
+      return undefined;
+    }
+    try {
+      if (!fs.existsSync(filePath)) atomicWrite(filePath, emptyState(readJournalHeader(journalPath).header.timezone));
+      if (!compactionDue(filePath, journalPath, nowMs)) return undefined;
+      const dropped = compactMetricsLocked(filePath, journalPath, retention, at);
+      clearCompactionBackoff(backoffPath);
+      return dropped;
+    } catch (error) {
+      try { writeCompactionBackoff(backoffPath, at, error); } catch {}
+      throw error;
+    }
   });
 }
 
@@ -690,7 +782,7 @@ export function recordMetrics({ storagePath = defaultMetricsPath(), timezone, ho
   ensureDirectory(path.dirname(filePath));
   assertRegularFile(journalPath);
   return withLock(`${filePath}.lock`, () => {
-    const state = readMetrics(filePath, { timezone });
+    const state = readMetricsUnlocked(filePath, journalPath, timezone === undefined ? undefined : validateTimezone(timezone));
     const record = makeRecord({ host, event, receipt, optimization, now });
     if (state.records.some((candidate) => candidate.eventKey === record.eventKey
       || (!record.eventKey.startsWith('event:')

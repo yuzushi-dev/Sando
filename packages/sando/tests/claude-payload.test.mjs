@@ -22,11 +22,12 @@ const ALLOWED = [
   ].map((name) => `lib/${name}.mjs`),
 ].sort();
 
-// Not reachable through an import: SessionStart's consent message tells the user to run it.
-const REACHED_BY_INSTRUCTION = ['lib/telemetry-cli.mjs'];
+// Entrypoints loaded by hooks, MCP, statusline, or directly by users (SessionStart's consent
+// message points users at lib/telemetry-cli.mjs). Including telemetry-cli here ensures its
+// imports are verified as part of the payload graph.
 const ENTRYPOINTS = [
   'hooks/post-tool-use.mjs', 'hooks/provider-usage.mjs', 'hooks/session-start.mjs', 'hooks/user-prompt-submit.mjs',
-  'hooks/register.mjs', 'mcp/server.mjs', 'statusline.mjs',
+  'hooks/register.mjs', 'mcp/server.mjs', 'statusline.mjs', 'lib/telemetry-cli.mjs',
 ];
 
 function listFiles(directory, base = directory) {
@@ -60,7 +61,7 @@ test('every file the Claude entrypoints import is in the payload, and nothing el
   const graph = importGraph(ENTRYPOINTS);
   for (const file of graph) assert.ok(fs.existsSync(path.join(PAYLOAD, file)), `${file} is imported but missing from the payload`);
   const libraries = ALLOWED.filter((file) => file.startsWith('lib/'));
-  const dead = libraries.filter((file) => !graph.has(file) && !REACHED_BY_INSTRUCTION.includes(file));
+  const dead = libraries.filter((file) => !graph.has(file));
   assert.deepEqual(dead, [], 'lib files nothing loads');
 });
 
