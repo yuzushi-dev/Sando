@@ -2,6 +2,9 @@
 // isolate its own spawned processes still cannot touch the real ~/.local/state/sando or ~/.codex.
 // TMPDIR moves inside the sandbox too: Codex refuses to create its helper binaries when
 // CODEX_HOME sits under the temp dir, and every test temp dir is then removed with the sandbox.
+// CLAUDE_PROJECT_DIR and SANDO_* are dropped from the inherited env: they would point Sando state
+// (artifacts, receipts, metrics) at real directories outside the sandbox. Opt-in test switches in
+// KEEP survive only when the caller sets them explicitly.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,11 +18,15 @@ const dirs = Object.fromEntries(['home', 'config', 'state', 'data', 'cache', 'co
   .map((name) => [name, path.join(sandbox, name)]));
 for (const directory of Object.values(dirs)) fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
 
+const KEEP = new Set(['SANDO_SLICE_TEST_BINARY']);
+const inherited = Object.fromEntries(Object.entries(process.env)
+  .filter(([name]) => KEEP.has(name) || (name !== 'CLAUDE_PROJECT_DIR' && !name.startsWith('SANDO_'))));
+
 let result;
 try {
   result = spawnSync(process.execPath, ['--test', ...files], {
     env: {
-      ...process.env,
+      ...inherited,
       HOME: dirs.home,
       XDG_CONFIG_HOME: dirs.config,
       XDG_STATE_HOME: dirs.state,

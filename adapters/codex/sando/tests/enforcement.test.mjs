@@ -104,13 +104,14 @@ test('pre-hook preserves grep exit status and output through sando exec', (t) =>
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-differential-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'HELLO\nabc\na.c\nfoobar\nfoo\n');
-  const env = isolatedEnv(t, {
-    PATH: process.env.PATH,
+  const { PATH, HOME, XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME, XDG_CACHE_HOME } = isolatedEnv(t);
+  const env = {
+    PATH, HOME, XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME, XDG_CACHE_HOME,
     SANDO_CLI_ROUTING: '1',
     SANDO_SHELL_WRAP: '1',
     SANDO_COVERAGE_PATH: path.join(cwd, 'coverage.json'),
     DO_NOT_TRACK: '1',
-  });
+  };
   const command = 'grep -i hello fixture.txt';
   const routed = runPreToolUse({ tool_name: 'Bash', tool_input: { command }, cwd }, env)
     .hookSpecificOutput.updatedInput.command;
