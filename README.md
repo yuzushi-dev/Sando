@@ -236,7 +236,7 @@ The marketplace plugin is installed from Git tags; `sandoichi` is a separate npm
 stable `vX.Y.Z` tag (no `-` suffix) runs the `Publish sandoichi to npm` workflow
 (`.github/workflows/publish-npm.yml`), which tests `packages/sando`, checks the npm archive
 allowlist and publishes with npm Trusted Publishing (OIDC, no npm token). The package version must
-match the tag. Prerelease tags and manual runs do not publish.
+match the tag. Prerelease tags do not publish; a manual run publishes only when started on a stable `v*` tag ref.
 
 Trusted Publishing for `sandoichi` is already configured for GitHub owner `yuzushi-dev`,
 repository `Sando`, workflow file `publish-npm.yml`. If it ever has to be set up again, enable
