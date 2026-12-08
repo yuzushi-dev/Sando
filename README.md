@@ -355,4 +355,6 @@ Teams can add project-local detectors in `.sando/redaction.json`:
 
 Built-in detectors remain enabled. The supported declarative rules are `assignment-key` and `token-prefix`; both use the fixed `[REDACTED]` placeholder. The profile is loaded from the current project only, and its digest is recorded in receipts. Invalid profiles are reported instead of silently ignored.
 
+If the project already has a `.gitignore`, Sando appends `.sando/` to it. To commit `redaction.json`, replace that line with `.sando/*` plus `!.sando/redaction.json` (git does not re-include a file inside an ignored directory, so `.sando/` with the negation does not work); Sando leaves a `.gitignore` alone once it negates a path under `.sando/` or ignores `.sando/sando/`.
+
 </details>

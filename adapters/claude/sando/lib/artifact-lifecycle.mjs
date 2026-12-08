@@ -7,7 +7,10 @@ export const DEFAULT_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
 // Keep the project's own `.sando/` state out of git, but only when the project already has a
 // .gitignore: never create one. Pure file I/O (no git, no spawn), at most one check per root and
 // process, and never fatal: the artifact write that called it must not depend on this.
-const GITIGNORE_FORM = /^\/?\.sando(?:\/(?:\*{1,2})?)?$/u;
+// The user already manages .sando by hand when the file ignores the private artifacts directory
+// (`.sando/sando`) or negates anything under `.sando` (e.g. `!.sando/redaction.json`): leave it alone.
+const GITIGNORE_FORM = /^\/?\.sando(?:\/(?:\*{1,2})?|\/sando\/?)?$/u;
+const NEGATED_SANDO = /^!\/?\.sando(?:\/|$)/u;
 const gitignoreChecked = new Set();
 
 export function resetGitignoreCheckCache() { gitignoreChecked.clear(); }
@@ -30,7 +33,7 @@ export function ensureSandoGitignore(root) {
     for (const raw of text.split(/\r?\n/u)) {
       const line = raw.trim();
       if (line === '' || line.startsWith('#')) continue;
-      if (GITIGNORE_FORM.test(line.startsWith('!') ? line.slice(1) : line)) return;
+      if (NEGATED_SANDO.test(line) || GITIGNORE_FORM.test(line)) return;
     }
     const lead = text === '' || text.endsWith('\n') ? '' : '\n';
     fs.appendFileSync(target, `${lead}# Sando local state\n.sando/\n`);

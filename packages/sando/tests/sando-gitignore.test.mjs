@@ -47,6 +47,30 @@ test('a negation means the user wants it tracked: nothing is added', () => {
   }
 });
 
+test('a negation under .sando/ means the user manages it by hand: nothing is added', () => {
+  for (const negation of ['!.sando/redaction.json', '!/.sando/redaction.json', '!.sando/*']) {
+    const root = project(`.sando/sando/artifacts/\n${negation}\n`);
+    ensureSandoGitignore(root);
+    assert.equal(read(root), `.sando/sando/artifacts/\n${negation}\n`);
+  }
+});
+
+for (const form of ['.sando/sando', '.sando/sando/', '/.sando/sando/']) {
+  test(`does not touch .gitignore that already ignores the artifacts with ${JSON.stringify(form)}`, () => {
+    const root = project(`${form}\n`);
+    ensureSandoGitignore(root);
+    assert.equal(read(root), `${form}\n`);
+  });
+}
+
+test('unrelated look-alikes still get the block', () => {
+  for (const other of ['!.sandox', '.sando/sandox', '!docs/.sando/x']) {
+    const root = project(`${other}\n`);
+    ensureSandoGitignore(root);
+    assert.equal(read(root), `${other}\n${BLOCK}`);
+  }
+});
+
 test('adds the missing newline first and never truncates (CRLF too)', () => {
   const root = project('dist');
   ensureSandoGitignore(root);
