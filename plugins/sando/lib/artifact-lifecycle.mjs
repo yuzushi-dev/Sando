@@ -4,6 +4,39 @@ import path from 'node:path';
 export const DEFAULT_ARTIFACT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
 
+// Keep the project's own `.sando/` state out of git, but only when the project already has a
+// .gitignore: never create one. Pure file I/O (no git, no spawn), at most one check per root and
+// process, and never fatal: the artifact write that called it must not depend on this.
+const GITIGNORE_FORM = /^\/?\.sando(?:\/(?:\*{1,2})?)?$/u;
+const gitignoreChecked = new Set();
+
+export function resetGitignoreCheckCache() { gitignoreChecked.clear(); }
+
+export function ensureSandoGitignore(root) {
+  try {
+    if (typeof root !== 'string' || gitignoreChecked.has(root)) return;
+    gitignoreChecked.add(root);
+    const entry = path.join(root, '.gitignore');
+    const stat = fs.lstatSync(entry, { throwIfNoEntry: false });
+    if (!stat) return;
+    let target = entry;
+    if (stat.isSymbolicLink()) {
+      target = fs.realpathSync(entry);
+      const relative = path.relative(fs.realpathSync(root), target);
+      if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) return;
+    }
+    if (!fs.statSync(target).isFile()) return;
+    const text = fs.readFileSync(target, 'utf8');
+    for (const raw of text.split(/\r?\n/u)) {
+      const line = raw.trim();
+      if (line === '' || line.startsWith('#')) continue;
+      if (GITIGNORE_FORM.test(line.startsWith('!') ? line.slice(1) : line)) return;
+    }
+    const lead = text === '' || text.endsWith('\n') ? '' : '\n';
+    fs.appendFileSync(target, `${lead}# Sando local state\n.sando/\n`);
+  } catch { /* best effort: a read-only or unusual .gitignore must not block artifact storage */ }
+}
+
 export function reuseArtifact(destination, expectedContent) {
   const { O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   if (!Number.isInteger(O_NOFOLLOW) || !Number.isInteger(O_NONBLOCK)) {

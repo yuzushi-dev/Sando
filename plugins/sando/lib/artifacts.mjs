@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { cleanupArtifacts, reuseArtifact } from './artifact-lifecycle.mjs';
+import { cleanupArtifacts, ensureSandoGitignore, reuseArtifact } from './artifact-lifecycle.mjs';
 import { finalizeResultDelivery } from './result-disclosure.mjs';
 
 function artifactPresent(target) {
@@ -21,6 +21,7 @@ export function persistArtifact(cwd, artifact, { cleanup = {} } = {}) {
     if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('artifact directory is unsafe');
     if (!stat) fs.mkdirSync(target, { mode: 0o700 });
   }
+  ensureSandoGitignore(root);
   cleanupArtifacts(directory, cleanup);
   const name = `${artifact.sourceDigest.slice('sha256:'.length)}.txt`;
   const destination = path.join(directory, name);

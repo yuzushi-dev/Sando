@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import { createReceipt, normalizeEvent, normalizePolicy, optimizeToolOutput } from './core.mjs';
-import { cleanupArtifacts, reuseArtifact } from './artifact-lifecycle.mjs';
+import { cleanupArtifacts, ensureSandoGitignore, reuseArtifact } from './artifact-lifecycle.mjs';
 import { appendMetricsRecord, defaultMetricsPath } from './metrics.mjs';
 import { loadProjectRedactionProfile } from './redaction-config.mjs';
 import {
@@ -73,6 +73,7 @@ function artifactPath(cwd, artifact) {
     if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('artifact directory is unsafe');
     if (!stat) fs.mkdirSync(target, { mode: 0o700 });
   }
+  ensureSandoGitignore(root);
   cleanupArtifacts(directory);
   const name = `${artifact.sourceDigest.slice('sha256:'.length)}.txt`;
   const destination = path.join(directory, name);

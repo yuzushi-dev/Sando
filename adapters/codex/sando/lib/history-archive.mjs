@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { reuseArtifact } from './artifact-lifecycle.mjs';
+import { ensureSandoGitignore, reuseArtifact } from './artifact-lifecycle.mjs';
 
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
@@ -62,6 +62,7 @@ export function persistHistoryArtifact(artifact) {
   const privateRoot = path.join(stateRoot, 'sando');
   const directory = path.join(privateRoot, 'artifacts');
   for (const target of [stateRoot, privateRoot, directory]) safeDirectory(target);
+  ensureSandoGitignore(artifact.root);
   const name = `${artifact.digest.slice('sha256:'.length)}.txt`;
   const destination = path.join(directory, name);
   if (storedBytes(directory, destination) + artifact.bytes > MAX_ARCHIVE_BYTES) {
