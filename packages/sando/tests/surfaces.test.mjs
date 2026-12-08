@@ -52,7 +52,10 @@ test('repository test scripts run inside isolated XDG homes', () => {
   for (const name of ['HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'CODEX_HOME', 'TMPDIR']) {
     assert.match(isolated, new RegExp(`\\b${name}: dirs\\.`), name);
   }
-  assert.match(fs.readFileSync(path.join(root, 'scripts/test-suite.mjs'), 'utf8'), /DO_NOT_TRACK: '0'/);
+  const suite = fs.readFileSync(path.join(root, 'scripts/test-suite.mjs'), 'utf8');
+  assert.match(suite, /DO_NOT_TRACK: '0'/);
+  assert.match(suite, /nodeArgs: \['--test-concurrency=1'\]/);
+  assert.match(suite, /\bcwd: root\b/);
   assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /!scripts\/test-suite\.mjs/);
 });
 

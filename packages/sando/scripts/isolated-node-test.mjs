@@ -5,13 +5,14 @@
 // CODEX_HOME sits under the temp dir, and every test temp dir is then removed with the sandbox.
 // CLAUDE_PROJECT_DIR and SANDO_* are dropped from the inherited env: they would point Sando state
 // (artifacts, receipts, metrics) at real directories outside the sandbox. Opt-in test switches in
-// KEEP survive only when the caller sets them explicitly (ci.yml sets SANDO_SLICE_TEST_BINARY).
+// KEEP survive only when the caller sets them explicitly (ci.yml sets SANDO_SLICE_TEST_BINARY;
+// SANDO_CODEX_BIN points the Codex contract tests at a binary that is not on PATH).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const KEEP = new Set(['SANDO_SLICE_TEST_BINARY']);
+const KEEP = new Set(['SANDO_CODEX_BIN', 'SANDO_SLICE_TEST_BINARY']);
 
 export function inheritedEnv(env = process.env) {
   return Object.fromEntries(Object.entries(env)

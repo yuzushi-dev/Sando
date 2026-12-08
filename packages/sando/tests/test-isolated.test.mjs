@@ -91,13 +91,14 @@ for (const entry of Object.keys(ENTRIES)) {
       CLAUDE_PROJECT_DIR: '/nonexistent/claude-project',
       SANDO_EXEC_RECEIPT_DIR: '/nonexistent/receipts',
       SANDO_EXPERIMENT_ARM: 'control',
+      SANDO_CODEX_BIN: '/nonexistent/codex',
       SANDO_METRICS_PATH: '/nonexistent/metrics.json',
       SANDO_SLICE_TEST_BINARY: '/nonexistent/slice',
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const seen = JSON.parse(fs.readFileSync(report, 'utf8'));
     assert.equal(seen.CLAUDE_PROJECT_DIR, null);
-    assert.deepEqual(seen.sando, ['SANDO_SLICE_TEST_BINARY']);
+    assert.deepEqual(seen.sando, ['SANDO_CODEX_BIN', 'SANDO_SLICE_TEST_BINARY']);
   });
 }
 
