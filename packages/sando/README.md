@@ -26,7 +26,7 @@ Built-ins stay enabled. Profiles are declarative and local to the current projec
 
 The library requires Node.js `>=22.23.4 <23` and has no runtime dependencies. Installing it does not install or enable the plugin. The plugin remains the supported host surface; this package exports the bounded output/disclosure runtime, context footprint audit, F1/F3/F4 evidence APIs, provider usage report, paired accounting, and explicit proxy API. Host hooks and MCP registration remain outside the package API.
 
-The provider proxy is pass-through unless request transformation is explicitly enabled.
+The provider proxy is pass-through unless request transformation is explicitly enabled. The package installs it as the `sando-proxy` bin (since 0.9.1; the Codex plugin no longer carries it), e.g. `npx -p sandoichi sando-proxy`. Configuration is in the [main project README](https://github.com/yuzushi-dev/Sando#readme).
 
 The recoverable-history strategy is opt-in and keeps eligible results inline when they are below 3,072 bytes by default. Provider-boundary replay measurements are diagnostic paired evidence; they do not predict end-to-end agent behavior or provider billing across workloads.
 
@@ -36,8 +36,8 @@ For plugin installation, see the [main project README](https://github.com/yuzush
 
 `buildApiUsageRequest`, `estimateApiRequestCost`, and `aggregateApiRequestCosts`
 provide explicit per-request API list-price estimates. Load a versioned profile
-with `loadPricingProfile(SOL_STANDARD_PROFILE_ID)`. The initial profile covers
-Responses GPT-6.1 Sol Standard without regional surcharges. Supply the regional
+with `loadPricingProfile(SOL_STANDARD_PROFILE_ID)`. The package ships two Responses profiles, GPT-6.1 Sol Standard (`SOL_STANDARD_PROFILE_ID`) and GPT-6 Luna Standard
+(id `openai-gpt-6-luna-standard-2026-10-01`), without regional surcharges. Supply the regional
 billing context explicitly; missing counters or unsupported combinations remain
 unpriced. Provider-reported amounts and normalized weights stay separate.
 Codex subscription consumption is not an API invoice.

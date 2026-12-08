@@ -123,10 +123,12 @@ host (Claude PostToolUse hook | Codex shell routing)
   CLI shims or pricing tables); `packages/sando/tests/claude-payload.test.mjs` pins the file set.
   The `plugins/sando` payload is slim too (hooks, MCP server, `bin/sando` for `exec`/`read`/`grep`/`artifact get`, and what they import;
   no tests, README, proxy, pricing tables or screenshot); `packages/sando/tests/codex-payload.test.mjs` pins it.
-- **MCP server** exposes read-only artifact recovery, plus optional Slice symbol tools when a
-  natively built engine is configured.
+- **MCP server** differs per channel. Claude plugin: `sando_artifact_get` (read-only artifact
+  recovery) and `prepare_tool_output`. Codex plugin: those two, plus `sando_read`, `sando_grep`
+  and `sando_exec`; `sando_exec` refuses to run unless Codex reports a managed, restricted
+  sandbox. On both, optional Slice symbol tools appear when a natively built engine is configured.
 - **Each host wires only what its manifest declares:** the hooks and the MCP surfaces. The
-  provider proxy and the Lazy MCP Gateway are separate checkout/package processes that no host starts — you launch
+  provider proxy and the Lazy MCP Gateway are separate processes (the proxy ships in the npm package; the gateway is checkout-only) that no host starts — you launch
   them yourself or they never run. The audit, statusline, metrics and accounting launchers are likewise
   manual entrypoints (in the Claude/Codex adapters or the `sandoichi` npm package, not in the slim Codex
   marketplace plugin). Sando changes no Claude or Codex global
@@ -230,23 +232,22 @@ there when necessary to redact a credential split by escape sequences.
 
 ## Publish the npm package
 
-The marketplace plugin is installed from Git tags; `sandoichi` is a separate npm package. Stable
-`vX.Y.Z` tags publish `packages/sando` through the `Publish sandoichi to npm` workflow after its
-tests and package check pass. The package version must match the tag.
+The marketplace plugin is installed from Git tags; `sandoichi` is a separate npm package. Pushing a
+stable `vX.Y.Z` tag (no `-` suffix) runs the `Publish sandoichi to npm` workflow
+(`.github/workflows/publish-npm.yml`), which tests `packages/sando`, checks the npm archive
+allowlist and publishes with npm Trusted Publishing (OIDC, no npm token). The package version must
+match the tag. Prerelease tags and manual runs do not publish.
 
-Before the first publish, configure npm Trusted Publishing for package `sandoichi` with GitHub
-owner `yuzushi-dev`, repository `Sando`, and workflow file `publish-npm.yml`. Under Allowed actions,
-enable `Allow npm publish`; new trusted publishers default to staged-only publishing. The workflow
-uses OIDC and needs no npm token. It tests the tagged package and enforces the npm archive allowlist
-before publishing. With npm 11.15 or later and account-level 2FA enabled, the equivalent CLI setup is:
+Trusted Publishing for `sandoichi` is already configured for GitHub owner `yuzushi-dev`,
+repository `Sando`, workflow file `publish-npm.yml`. If it ever has to be set up again, enable
+`Allow npm publish` under Allowed actions (new trusted publishers default to staged-only
+publishing). With npm 11.15 or later and account-level 2FA enabled:
 
 ```sh
 npm trust github sandoichi --repo yuzushi-dev/Sando --file publish-npm.yml --allow-publish
 ```
 
-Later stable tags publish automatically. To publish the existing `v0.7.1` tag,
-first run the workflow once on `main` (the publish job will be skipped), then trigger the tag with
-`gh workflow run publish-npm.yml --ref v0.7.1`. See [npm Trusted Publishing docs](https://docs.npmjs.com/trusted-publishers/).
+See [npm Trusted Publishing docs](https://docs.npmjs.com/trusted-publishers/).
 
 <details>
 <summary><b>Reference: result progressive disclosure and artifact recovery</b></summary>
@@ -298,8 +299,9 @@ approval and elicitation are intentionally unsupported. The production gate rema
 `insufficient-evidence`, evaluated by `sando context gateway-gate` against a
 `sando-progressive-gateway-evidence/v1` file.
 
-**Provider proxy.** The context/history transformer behind an explicit checkout launcher
-(`packages/sando/bin/sando-proxy`, wrapping `packages/sando/proxy.mjs`), for hosts that
+**Provider proxy.** The context/history transformer behind an explicit launcher: from a checkout
+`packages/sando/bin/sando-proxy` (wrapping `packages/sando/proxy.mjs`), or the `sando-proxy` bin
+installed by the `sandoichi` npm package (since 0.9.1), for hosts that
 support a configured local base URL. It archives older tool observations across turns. Codex
 transport is untouched unless you point the client at the proxy's printed local URL:
 
