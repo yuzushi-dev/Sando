@@ -48,7 +48,7 @@ test('repository test scripts run inside isolated XDG homes', () => {
   assert.equal(rootPackage.scripts['test:package'], 'node scripts/test-suite.mjs package');
   assert.equal(rootPackage.scripts['test:bundles'], 'node scripts/test-suite.mjs bundles');
   assert.equal(packagePackage.scripts.test, 'node scripts/test-isolated.mjs tests/*.test.mjs');
-  const isolated = fs.readFileSync(path.join(root, 'packages/sando/scripts/test-isolated.mjs'), 'utf8');
+  const isolated = fs.readFileSync(path.join(root, 'packages/sando/scripts/isolated-node-test.mjs'), 'utf8');
   for (const name of ['HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'CODEX_HOME', 'TMPDIR']) {
     assert.match(isolated, new RegExp(`\\b${name}: dirs\\.`), name);
   }
