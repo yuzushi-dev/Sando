@@ -14,6 +14,31 @@ import { readCoverage } from '../lib/coverage.mjs';
 const CODEX_HOST_AVAILABLE = spawnSync('which', ['codex']).status === 0;
 const CODEX_HOST_SKIP = CODEX_HOST_AVAILABLE ? false : 'requires the Codex host binary';
 
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-exec-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  const cacheHome = path.join(sandbox, 'cache');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    XDG_CACHE_HOME: cacheHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
 // `codex` dispatches to its Linux sandbox helper surface when invoked via a
 // symlink named `codex-linux-sandbox` (argv0-based dispatch) — there is no
 // separately installed binary to `which`, so we make our own shim.
@@ -110,7 +135,7 @@ test('sando_exec fails closed without Codex sandbox metadata', (t) => {
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
 
   assert.throws(
-    () => callMcpTool('sando_exec', { command: 'printf unsafe', workdir: '.' }, { SANDO_COVERAGE_PATH: coveragePath }),
+    () => callMcpTool('sando_exec', { command: 'printf unsafe', workdir: '.' }, isolatedEnv(t, { SANDO_COVERAGE_PATH: coveragePath })),
     /sandbox metadata/i,
   );
   assert.equal(readCoverage(coveragePath).counts.bypassed, 1);
@@ -126,7 +151,7 @@ test('sando_exec runs inside the supplied Codex sandbox and redacts output', { s
   const result = await callMcpToolAsync('sando_exec', {
     command: "printf '%s' 'Authorization: Bearer secret123'; printf '%s' 'password=secret456' >&2; printf ok > marker.txt; exit 7",
     workdir: 'nested',
-  }, { SANDO_COVERAGE_PATH: coveragePath }, sandboxMeta(cwd));
+  }, isolatedEnv(t, { SANDO_COVERAGE_PATH: coveragePath }), sandboxMeta(cwd));
 
   assert.equal(result.execution.exitCode, 7);
   assert.equal(result.execution.tty, false);
@@ -148,7 +173,7 @@ test('sando_exec writes a private raw receipt independently of redacted output',
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
 
   const command = "printf 'nonce-stdout'; printf 'nonce-stderr' >&2";
-  const result = await callMcpToolAsync('sando_exec', { command, workdir: 'nested' }, { SANDO_EXEC_RECEIPT_DIR: receiptDir }, sandboxMeta(cwd));
+  const result = await callMcpToolAsync('sando_exec', { command, workdir: 'nested' }, isolatedEnv(t, { SANDO_EXEC_RECEIPT_DIR: receiptDir }), sandboxMeta(cwd));
   const entries = fs.readdirSync(receiptDir);
   assert.equal(entries.length, 1);
   const receiptPath = path.join(receiptDir, entries[0]);
@@ -183,7 +208,7 @@ test('sando_exec bounds text into an artifact', { skip: CODEX_HOST_SKIP }, async
   const result = await callMcpToolAsync('sando_exec', {
     command: `printf '%s' '${'x'.repeat(2_000)}'`,
     policy: { maxInlineBytes: 128, maxArtifactBytes: 4_096 },
-  }, {}, sandboxMeta(cwd));
+  }, isolatedEnv(t), sandboxMeta(cwd));
 
   assert.ok(result.artifact);
   assert.equal(result.artifact.bytes <= 4_096, true);
@@ -194,18 +219,19 @@ test('sando_exec reports timeout, cancellation, binary output, and nonzero statu
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-exec-control-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const meta = sandboxMeta(cwd);
+  const env = isolatedEnv(t);
 
-  const timeout = await callMcpToolAsync('sando_exec', { command: 'sleep 1', timeoutMs: 50 }, {}, meta);
+  const timeout = await callMcpToolAsync('sando_exec', { command: 'sleep 1', timeoutMs: 50 }, env, meta);
   assert.equal(timeout.execution.timedOut, true);
   assert.equal(timeout.execution.tty, false);
 
   const controller = new AbortController();
-  const cancelledPromise = callMcpToolAsync('sando_exec', { command: 'sleep 5' }, {}, meta, controller.signal);
+  const cancelledPromise = callMcpToolAsync('sando_exec', { command: 'sleep 5' }, env, meta, controller.signal);
   setTimeout(() => controller.abort(), 50);
   const cancelled = await cancelledPromise;
   assert.equal(cancelled.execution.cancelled, true);
 
-  const binary = await callMcpToolAsync('sando_exec', { command: "printf '\\000\\001'; exit 3" }, {}, meta);
+  const binary = await callMcpToolAsync('sando_exec', { command: "printf '\\000\\001'; exit 3" }, env, meta);
   assert.equal(binary.execution.binaryOutput, true);
   assert.equal(binary.execution.exitCode, 3);
   assert.match(binary.inline, /binary output withheld/);
@@ -217,8 +243,9 @@ test('sando_exec rejects interactive and unsafe workdirs before execution', { sk
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const meta = sandboxMeta(cwd);
 
-  await assert.rejects(callMcpToolAsync('sando_exec', { command: 'read', interactive: true }, { SANDO_COVERAGE_PATH: coveragePath }, meta), /TTY|interactive/i);
-  await assert.rejects(callMcpToolAsync('sando_exec', { command: 'printf no', workdir: '../' }, { SANDO_COVERAGE_PATH: coveragePath }, meta), /workspace-relative|escapes/i);
+  const env = isolatedEnv(t, { SANDO_COVERAGE_PATH: coveragePath });
+  await assert.rejects(callMcpToolAsync('sando_exec', { command: 'read', interactive: true }, env, meta), /TTY|interactive/i);
+  await assert.rejects(callMcpToolAsync('sando_exec', { command: 'printf no', workdir: '../' }, env, meta), /workspace-relative|escapes/i);
   assert.equal(readCoverage(coveragePath).counts.bypassed, 2);
 });
 
@@ -229,7 +256,7 @@ test('sando_exec rejects an unsandboxed Codex state', { skip: CODEX_HOST_SKIP },
   const meta = sandboxMeta(cwd);
   meta['codex/sandbox-state-meta'].permissionProfile.type = 'disabled';
 
-  await assert.rejects(callMcpToolAsync('sando_exec', { command: 'printf unsafe' }, { SANDO_COVERAGE_PATH: coveragePath }, meta), /managed restricted/i);
+  await assert.rejects(callMcpToolAsync('sando_exec', { command: 'printf unsafe' }, isolatedEnv(t, { SANDO_COVERAGE_PATH: coveragePath }), meta), /managed restricted/i);
   assert.equal(readCoverage(coveragePath).counts.bypassed, 1);
 });
 
@@ -249,6 +276,7 @@ for (const entry of ['../mcp/server.mjs', '../../../../plugins/sando/mcp/server.
     });
     const server = spawn(process.execPath, [path.resolve(import.meta.dirname, entry)], {
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: isolatedEnv(t),
     });
     let output = '';
     server.stdout.on('data', (chunk) => { output += chunk; });
@@ -278,11 +306,11 @@ for (const entry of ['../mcp/server.mjs', '../../../../plugins/sando/mcp/server.
 // not reach: both defects below shipped because nothing exercised `runExec`'s own exit path.
 const CLI_BIN = path.resolve(import.meta.dirname, '..', 'bin', 'sando');
 
-function runCli(command, { input } = {}) {
+function runCli(t, command, { input } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-exec-cli-'));
   try {
     const result = spawnSync(CLI_BIN, ['exec', '--', 'bash', '-lc', command], {
-      cwd, input, encoding: 'utf8', timeout: 20_000,
+      cwd, input, encoding: 'utf8', env: isolatedEnv(t), timeout: 20_000,
     });
     return { status: result.status, stdout: result.stdout ?? '' };
   } finally {
@@ -290,20 +318,20 @@ function runCli(command, { input } = {}) {
   }
 }
 
-test('exec CLI reports a signal death as 128 + signum, not a generic failure', () => {
+test('exec CLI reports a signal death as 128 + signum, not a generic failure', (t) => {
   // `|| 1` used to collapse these: an OOM kill and a timeout both arrived as 1, which is also
   // what an ordinary failing command returns.
-  assert.equal(runCli('kill -TERM $$').status, 128 + os.constants.signals.SIGTERM);
-  assert.equal(runCli('kill -KILL $$').status, 128 + os.constants.signals.SIGKILL);
+  assert.equal(runCli(t, 'kill -TERM $$').status, 128 + os.constants.signals.SIGTERM);
+  assert.equal(runCli(t, 'kill -KILL $$').status, 128 + os.constants.signals.SIGKILL);
 });
 
-test('exec CLI preserves ordinary exit codes', () => {
-  assert.equal(runCli('exit 0').status, 0);
-  assert.equal(runCli('exit 1').status, 1);
-  assert.equal(runCli('exit 42').status, 42);
+test('exec CLI preserves ordinary exit codes', (t) => {
+  assert.equal(runCli(t, 'exit 0').status, 0);
+  assert.equal(runCli(t, 'exit 1').status, 1);
+  assert.equal(runCli(t, 'exit 42').status, 42);
 });
 
-test('exec CLI passes standard input through to the wrapped command', () => {
+test('exec CLI passes standard input through to the wrapped command', (t) => {
   // stdin was spawned as 'ignore', so a command reading it saw EOF instead of the caller's input.
-  assert.match(runCli('cat', { input: 'hello-from-stdin\n' }).stdout, /hello-from-stdin/);
+  assert.match(runCli(t, 'cat', { input: 'hello-from-stdin\n' }).stdout, /hello-from-stdin/);
 });

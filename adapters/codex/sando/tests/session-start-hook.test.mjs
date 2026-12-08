@@ -24,8 +24,13 @@ for (const bundle of bundles) {
   test(`${path.basename(path.dirname(bundle))} Codex SessionStart shows the telemetry nudge`, (t) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-session-start-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const home = path.join(directory, 'home');
+    fs.mkdirSync(home, { recursive: true });
     const output = run(path.join(bundle, 'hooks/session-start.mjs'), {
+      HOME: home,
       XDG_CONFIG_HOME: path.join(directory, '.config'),
+      XDG_STATE_HOME: path.join(directory, '.state'),
+      XDG_DATA_HOME: path.join(directory, '.data'),
     });
     assert.equal(output.hookSpecificOutput.hookEventName, 'SessionStart');
     assert.equal(typeof output.systemMessage, 'string');
@@ -43,8 +48,13 @@ for (const bundle of bundles) {
     fs.writeFileSync(path.join(configDir, 'telemetry.json'), JSON.stringify({
       schema_version: 1, enabled: false, consent_state: 'declined', prompted_consent_version: 1,
     }));
+    const home = path.join(directory, 'home');
+    fs.mkdirSync(home, { recursive: true });
     const output = run(path.join(bundle, 'hooks/session-start.mjs'), {
+      HOME: home,
       XDG_CONFIG_HOME: path.join(directory, '.config'),
+      XDG_STATE_HOME: path.join(directory, '.state'),
+      XDG_DATA_HOME: path.join(directory, '.data'),
     });
     assert.deepEqual(output, {});
   });

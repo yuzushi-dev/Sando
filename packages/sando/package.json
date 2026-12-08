@@ -28,7 +28,7 @@
     "pricing"
   ],
   "scripts": {
-    "test": "node --test tests/*.test.mjs",
+    "test": "node scripts/test-isolated.mjs tests/*.test.mjs",
     "postinstall": "node src/postinstall.mjs"
   }
 }

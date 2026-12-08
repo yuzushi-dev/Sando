@@ -15,15 +15,38 @@ function hash(content) {
   return createHash('sha256').update(content).digest('hex');
 }
 
-function runAdapter(args, cwd, maxInlineBytes = 4096) {
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-redaction-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  const cacheHome = path.join(sandbox, 'cache');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    XDG_CACHE_HOME: cacheHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
+function runAdapter(t, args, cwd, maxInlineBytes = 4096) {
   return spawnSync(process.execPath, [ADAPTER, ...args], {
     cwd,
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      DO_NOT_TRACK: '1',
+    env: isolatedEnv(t, {
       SANDO_POLICY: JSON.stringify({ mode: 'apply', maxInlineBytes, redact: true }),
-    },
+    }),
   });
 }
 
@@ -57,7 +80,7 @@ for (const long of [false, true]) test(`Codex adapter distinguishes masked reads
   fs.writeFileSync(rawPath, source);
   const sourceHash = hash(fs.readFileSync(rawPath));
 
-  const displayed = runAdapter(['read', '--', 'raw.log'], cwd);
+  const displayed = runAdapter(t, ['read', '--', 'raw.log'], cwd);
   assert.equal(displayed.status, 0, displayed.stderr);
   assert.doesNotMatch(displayed.stdout, new RegExp(VALUES.join('|')));
   assert.match(displayed.stdout, new RegExp(`${NOTICE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n$`));
@@ -65,9 +88,9 @@ for (const long of [false, true]) test(`Codex adapter distinguishes masked reads
   if (long) assert.match(displayed.stdout, /\[sando\] artifact /);
 
   const copyScript = 'require("node:fs").copyFileSync(process.argv[1], process.argv[2])';
-  const copied = runAdapter(['exec', '--', process.execPath, '-e', copyScript, rawPath, copiedPath], cwd);
+  const copied = runAdapter(t, ['exec', '--', process.execPath, '-e', copyScript, rawPath, copiedPath], cwd);
   assert.equal(copied.status, 0, copied.stderr);
-  const maskedCopy = runAdapter(['read', '--', 'copied.log'], cwd);
+  const maskedCopy = runAdapter(t, ['read', '--', 'copied.log'], cwd);
   assert.doesNotMatch(maskedCopy.stdout, new RegExp(VALUES.join('|')));
   assert.deepEqual(verifyFile(copiedPath), {
     originalValuesPresent: 3, placeholderCount: 0, bytes: Buffer.byteLength(source),
@@ -79,7 +102,7 @@ for (const long of [false, true]) test(`Codex adapter distinguishes masked reads
     const values = JSON.parse(process.argv[3]);
     fs.writeFileSync(process.argv[2], values.reduce((text, value) => text.replaceAll(value, '[REDACTED]'), input));
   `;
-  const sanitized = runAdapter([
+  const sanitized = runAdapter(t, [
     'exec', '--', process.execPath, '-e', sanitizeScript,
     rawPath, sanitizedPath, JSON.stringify(VALUES),
   ], cwd);
@@ -100,7 +123,7 @@ test('Codex adapter keeps disclosure last for artifact-routed masked reads', (t)
     `api_key=${VALUES[2]}`,
   ].join('\n'));
 
-  const displayed = runAdapter(['read', '--', 'long.log'], cwd, 512);
+  const displayed = runAdapter(t, ['read', '--', 'long.log'], cwd, 512);
   assert.equal(displayed.status, 0, displayed.stderr);
   assert.doesNotMatch(displayed.stdout, new RegExp(VALUES.join('|')));
   assert.match(displayed.stdout, /\[sando\] artifact \.sando\/sando\/artifacts\/[a-f0-9]+\.txt/);
@@ -126,7 +149,10 @@ test('bounded MCP envelopes preserve display-redaction disclosure and recovery m
       },
     },
   };
-  const result = spawnSync(process.execPath, [MCP_SERVER], { input: Buffer.from(`${JSON.stringify(request)}\n`) });
+  const result = spawnSync(process.execPath, [MCP_SERVER], {
+    input: Buffer.from(`${JSON.stringify(request)}\n`),
+    env: isolatedEnv(t),
+  });
   assert.equal(result.status, 0, result.stderr.toString('utf8'));
   assert.ok(result.stdout.length <= maxEnvelopeBytes, `${result.stdout.length} exceeds ${maxEnvelopeBytes}`);
   const message = JSON.parse(result.stdout.toString('utf8'));

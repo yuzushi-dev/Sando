@@ -15,10 +15,35 @@ const root = path.resolve(import.meta.dirname, '..');
 const workspaceRoot = path.resolve(root, '../../..');
 const pluginServer = path.join(workspaceRoot, 'plugins/sando/mcp/server.mjs');
 
-function runMcp(requests, { server = path.join(root, 'mcp/server.mjs'), env } = {}) {
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-mcp-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  const cacheHome = path.join(sandbox, 'cache');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    XDG_CACHE_HOME: cacheHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
+function runMcp(t, requests, { server = path.join(root, 'mcp/server.mjs'), env } = {}) {
   return spawnSync(process.execPath, [server], {
     input: Buffer.from(`${requests.map((request) => JSON.stringify(request)).join('\n')}\n`),
-    env: { ...process.env, ...env },
+    env: isolatedEnv(t, env),
   });
 }
 
@@ -29,8 +54,11 @@ function onlyWireMessage(result) {
   return JSON.parse(result.stdout.subarray(0, -1).toString('utf8'));
 }
 
-function openMcp(server) {
-  const child = spawn(process.execPath, [server], { stdio: ['pipe', 'pipe', 'pipe'] });
+function openMcp(t, server) {
+  const child = spawn(process.execPath, [server], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: isolatedEnv(t),
+  });
   let buffered = Buffer.alloc(0);
   const messages = [];
   const waiters = [];
@@ -78,7 +106,7 @@ test('MCP wire envelope budgets duplicated content and structuredContent bytes',
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(path.join(cwd, 'large.log'), `${'alpha βeta\n'.repeat(800)}tail`);
   const maxEnvelopeBytes = 3_200;
-  const unbounded = runMcp([{
+  const unbounded = runMcp(t, [{
     jsonrpc: '2.0', id: 'control', method: 'tools/call', params: {
       name: 'sando_read',
       arguments: { path: 'large.log', cwd, policy: { maxInlineBytes: 900, maxArtifactBytes: 32_768 } },
@@ -87,7 +115,7 @@ test('MCP wire envelope budgets duplicated content and structuredContent bytes',
   const unboundedMessage = onlyWireMessage(unbounded);
   assert.ok(Buffer.byteLength(unboundedMessage.result.structuredContent.inline) <= 900);
   assert.ok(unbounded.stdout.length > maxEnvelopeBytes, `${unbounded.stdout.length} does not exercise aggregate overflow`);
-  const result = runMcp([{
+  const result = runMcp(t, [{
     jsonrpc: '2.0', id: 'bounded', method: 'tools/call', params: {
       name: 'sando_read',
       arguments: {
@@ -116,7 +144,7 @@ test('MCP wire envelope emits a bounded declared error when required recovery me
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-mcp-envelope-error-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const maxEnvelopeBytes = 512;
-  const result = runMcp([{
+  const result = runMcp(t, [{
     jsonrpc: '2.0', id: 7, method: 'tools/call', params: {
       name: 'prepare_tool_output',
       arguments: {
@@ -147,10 +175,10 @@ test('plugin MCP applies the aggregate budget to its actual stdout bytes', (t) =
       name: 'sando_read', arguments: { path: 'large.log', cwd, policy },
     },
   });
-  const control = runMcp([request({ maxInlineBytes: 900, maxArtifactBytes: 32_768 })], { server: pluginServer });
+  const control = runMcp(t, [request({ maxInlineBytes: 900, maxArtifactBytes: 32_768 })], { server: pluginServer });
   assert.ok(control.stdout.length > maxEnvelopeBytes, `${control.stdout.length} does not exercise aggregate overflow`);
 
-  const result = runMcp([request({ maxInlineBytes: 900, maxArtifactBytes: 32_768, maxEnvelopeBytes })], { server: pluginServer });
+  const result = runMcp(t, [request({ maxInlineBytes: 900, maxArtifactBytes: 32_768, maxEnvelopeBytes })], { server: pluginServer });
   const message = onlyWireMessage(result);
   assert.ok(result.stdout.length <= maxEnvelopeBytes, `${result.stdout.length} exceeds ${maxEnvelopeBytes}`);
   assert.equal(message.result.isError, false);
@@ -189,10 +217,10 @@ test('Slice passthrough success and RPC error serializers are bounded and preser
 for (const [label, server] of [
   ['Codex', path.join(root, 'mcp/server.mjs')],
   ['plugin', pluginServer],
-]) test(`${label} MCP bounds tool errors and control-plane responses on actual stdout`, () => {
+]) test(`${label} MCP bounds tool errors and control-plane responses on actual stdout`, (t) => {
   const callLimit = 512;
   const hugeCallId = 'call-id'.repeat(100_000);
-  const unknownTool = runMcp([{
+  const unknownTool = runMcp(t, [{
     jsonrpc: '2.0', id: hugeCallId, method: 'tools/call', params: {
       name: 'missing_tool', arguments: { policy: { maxEnvelopeBytes: callLimit } },
     },
@@ -202,7 +230,7 @@ for (const [label, server] of [
   assert.equal(unknownToolMessage.id, null);
   assert.equal(unknownToolMessage.error.code, -32001);
 
-  const initialize = runMcp([{
+  const initialize = runMcp(t, [{
     jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' },
   }], { server });
   const initializeMessage = onlyWireMessage(initialize);
@@ -211,7 +239,7 @@ for (const [label, server] of [
   assert.equal(initializeMessage.result.protocolVersion, '2025-06-18');
 
   const hugeControlId = 'control-id'.repeat(120_000);
-  const unknownMethod = runMcp([{
+  const unknownMethod = runMcp(t, [{
     jsonrpc: '2.0', id: hugeControlId, method: 'unknown/method', params: {},
   }], { server });
   const unknownMethodMessage = onlyWireMessage(unknownMethod);
@@ -219,7 +247,7 @@ for (const [label, server] of [
   assert.equal(unknownMethodMessage.id, null);
   assert.equal(unknownMethodMessage.error.code, -32001);
 
-  const invalidRequest = runMcp([{
+  const invalidRequest = runMcp(t, [{
     jsonrpc: '2.0', id: hugeControlId, method: 7, params: {},
   }], { server });
   const invalidRequestMessage = onlyWireMessage(invalidRequest);
@@ -227,20 +255,20 @@ for (const [label, server] of [
   assert.equal(invalidRequestMessage.id, null);
   assert.equal(invalidRequestMessage.error.code, -32001);
 
-  const toolsList = runMcp([{
+  const toolsList = runMcp(t, [{
     jsonrpc: '2.0', id: 'tools', method: 'tools/list', params: {},
   }], { server });
   const toolsListMessage = onlyWireMessage(toolsList);
   assert.ok(toolsList.stdout.length <= 1024 * 1024);
   assert.ok(toolsListMessage.result.tools.length >= 5);
 
-  const parseError = spawnSync(process.execPath, [server], { input: Buffer.from('{broken json\n') });
+  const parseError = spawnSync(process.execPath, [server], { input: Buffer.from('{broken json\n'), env: isolatedEnv(t) });
   const parseErrorMessage = onlyWireMessage(parseError);
   assert.ok(parseError.stdout.length <= 1024 * 1024);
   assert.equal(parseErrorMessage.id, null);
   assert.equal(parseErrorMessage.error.code, -32700);
 
-  const notification = runMcp([{
+  const notification = runMcp(t, [{
     jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'absent' },
   }], { server });
   assert.equal(notification.status, 0, notification.stderr.toString('utf8'));
@@ -255,7 +283,7 @@ for (const [label, server] of [
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const lines = Array.from({ length: 120 }, (_, index) => `line-${String(index + 1).padStart(4, '0')} ${'value '.repeat(8)}${index + 1}`);
   fs.writeFileSync(path.join(cwd, 'large.log'), lines.join('\n'));
-  const client = openMcp(server);
+  const client = openMcp(t, server);
   t.after(() => client.close());
 
   const compacted = await client.call({
@@ -299,7 +327,7 @@ test('standalone Codex MCP reads and greps only inside cwd', (t) => {
   ];
   const result = spawnSync(process.execPath, [path.join(root, 'mcp/server.mjs')], {
     input: `${requests.map((request) => JSON.stringify(request)).join('\n')}\n`, encoding: 'utf8',
-    env: { ...process.env, SANDO_COVERAGE_PATH: coveragePath },
+    env: isolatedEnv(t, { SANDO_COVERAGE_PATH: coveragePath }),
   });
   assert.equal(result.status, 0, result.stderr);
   const messages = result.stdout.trim().split('\n').map((line) => JSON.parse(line));
@@ -332,26 +360,28 @@ test('MCP artifact handles recover bounded redacted content', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-mcp-artifact-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), `secret=hidden\n${'x'.repeat(2_000)}`);
+  const env = isolatedEnv(t);
   const prepared = callMcpTool('sando_read', {
     path: 'fixture.txt', cwd, policy: { maxInlineBytes: 128, maxArtifactBytes: 4_096 },
-  });
-  const recovered = callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, maxBytes: 64 });
+  }, env);
+  const recovered = callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, maxBytes: 64 }, env);
   assert.equal(recovered.schema, 'sando-artifact-recovery/v1');
   assert.equal(recovered.content, 'secret=[REDACTED]\n' + 'x'.repeat(46));
   assert.equal(recovered.truncated, true);
-  assert.equal(callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, startByte: 0, endByte: 6 }).content, 'secret');
-  assert.equal(callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, startLine: 1, endLine: 1 }).content, 'secret=[REDACTED]');
-  assert.throws(() => callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, startByte: 0, startLine: 1 }), /ambiguous/i);
-  assert.throws(() => callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, maxBytes: 0 }), /maxBytes/i);
-  assert.throws(() => callMcpTool('sando_artifact_get', { ref: '/tmp/.sando/sando/artifacts/file.txt' }), /invalid/i);
+  assert.equal(callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, startByte: 0, endByte: 6 }, env).content, 'secret');
+  assert.equal(callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, startLine: 1, endLine: 1 }, env).content, 'secret=[REDACTED]');
+  assert.throws(() => callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, startByte: 0, startLine: 1 }, env), /ambiguous/i);
+  assert.throws(() => callMcpTool('sando_artifact_get', { ref: prepared.artifact.ref, maxBytes: 0 }, env), /maxBytes/i);
+  assert.throws(() => callMcpTool('sando_artifact_get', { ref: '/tmp/.sando/sando/artifacts/file.txt' }, env), /invalid/i);
   fs.mkdirSync(path.join(cwd, '.sando', 'sando', 'artifacts'), { recursive: true, mode: 0o700 });
-  assert.throws(() => callMcpTool('sando_artifact_get', { ref: 'sando:sha256:0123456789abcdef' }, {}, cwd), /artifact handle is unavailable/i);
+  assert.throws(() => callMcpTool('sando_artifact_get', { ref: 'sando:sha256:0123456789abcdef' }, env, cwd), /artifact handle is unavailable/i);
 });
 
 test('Codex MCP recovery reads artifacts materialized by the model output helper', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-output-recovery-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const source = Array.from({ length: 700 }, (_, index) => `output recovery fixture line ${index}`).join('\n');
+  const env = isolatedEnv(t, { SANDO_POLICY: '' });
   const response = transformModelOutputRequest({
     schema: 'sando-model-output-transform/v1',
     requestId: '00000000-0000-4000-8000-000000000001',
@@ -362,12 +392,12 @@ test('Codex MCP recovery reads artifacts materialized by the model output helper
     tool: { name: 'Bash', callId: 'output-recovery-call' },
     budget: { maxResponseBytes: 1_048_576 },
     segments: [{ index: 0, text: source }],
-  }, { env: { SANDO_POLICY: '' } });
+  }, { env });
 
   assert.equal(response.edits.length, 1);
   const ref = response.edits[0].text.match(/sando:sha256:[a-f0-9]{16,64}/)?.[0];
   assert.ok(ref, response.edits[0].text);
-  const recovered = callMcpTool('sando_artifact_get', { ref }, {}, cwd);
+  const recovered = callMcpTool('sando_artifact_get', { ref }, env, cwd);
   assert.equal(recovered.schema, 'sando-artifact-recovery/v1');
   assert.equal(recovered.content, source);
 });
@@ -384,6 +414,7 @@ test('MCP artifact recovery discloses source uncertainty in text and structured 
   ];
   const result = spawnSync(process.execPath, [path.join(root, 'mcp/server.mjs')], {
     input: Buffer.from(`${requests.map((request) => JSON.stringify(request)).join('\n')}\n`),
+    env: isolatedEnv(t),
   });
   assert.equal(result.status, 0, result.stderr.toString('utf8'));
   const wireLines = result.stdout.subarray(0, -1).toString('utf8').split('\n');
@@ -407,7 +438,7 @@ test('MCP transformations record real coverage evidence', (t) => {
       params: { name: 'sando_read', arguments: { path: 'fixture.txt', cwd } },
     })}\n`,
     encoding: 'utf8',
-    env: { ...process.env, SANDO_COVERAGE_PATH: coveragePath },
+    env: isolatedEnv(t, { SANDO_COVERAGE_PATH: coveragePath }),
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).result.isError, false);
@@ -431,6 +462,7 @@ test('MCP Read passes file metadata and multi-file Grep keeps OMP bounds', (t) =
   ];
   const result = spawnSync(process.execPath, [path.join(root, 'mcp/server.mjs')], {
     input: `${requests.map((request) => JSON.stringify(request)).join('\n')}\n`, encoding: 'utf8',
+    env: isolatedEnv(t),
   });
   assert.equal(result.status, 0, result.stderr);
   const messages = result.stdout.trim().split('\n').map((line) => JSON.parse(line));
@@ -449,12 +481,13 @@ test('G5: sando_read routes by source class, not by the default budget', (t) => 
   // A .log is `bulk` (4 KB), not the 32 KB `source` fallback: the gates below this line
   // exercise optimizeToolOutput directly, so only an end-to-end read catches a tool that
   // forgets to forward the path to the classifier.
-  const log = callMcpTool('sando_read', { path: 'sample.log', cwd });
+  const env = isolatedEnv(t);
+  const log = callMcpTool('sando_read', { path: 'sample.log', cwd }, env);
   assert.ok(log.inline.length <= 4 * 1024, `bulk inline ${log.inline.length} exceeds the 4 KB cap`);
   assert.match(log.inline, /\[middle elided\]/);
 
   // ...and a source file under 32 KB still arrives whole.
-  const source = callMcpTool('sando_read', { path: 'sample.mjs', cwd });
+  const source = callMcpTool('sando_read', { path: 'sample.mjs', cwd }, env);
   assert.equal(source.inline.includes('[middle elided]'), false);
   assert.ok(source.inline.length > 4 * 1024);
 });

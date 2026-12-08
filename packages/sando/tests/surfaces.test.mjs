@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
@@ -7,6 +8,31 @@ import test from 'node:test';
 import { validateJsonSchema } from '../src/lazy-mcp-gateway.mjs';
 
 const root = path.resolve(import.meta.dirname, '../../..');
+
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-surfaces-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  const cacheHome = path.join(sandbox, 'cache');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    XDG_CACHE_HOME: cacheHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
 
 test('Sando surfaces use the renamed package and plugin paths', () => {
   const packageJson = json('packages/sando/package.json');
@@ -21,7 +47,11 @@ test('repository test scripts run inside isolated XDG homes', () => {
   const packagePackage = json('packages/sando/package.json');
   assert.equal(rootPackage.scripts['test:package'], 'node scripts/test-suite.mjs package');
   assert.equal(rootPackage.scripts['test:bundles'], 'node scripts/test-suite.mjs bundles');
-  assert.equal(packagePackage.scripts.test, 'node --test tests/*.test.mjs');
+  assert.equal(packagePackage.scripts.test, 'node scripts/test-isolated.mjs tests/*.test.mjs');
+  const isolated = fs.readFileSync(path.join(root, 'packages/sando/scripts/test-isolated.mjs'), 'utf8');
+  for (const name of ['HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'CODEX_HOME']) {
+    assert.match(isolated, new RegExp(`\\b${name}: dirs\\.`), name);
+  }
   assert.match(fs.readFileSync(path.join(root, 'scripts/test-suite.mjs'), 'utf8'), /DO_NOT_TRACK: '0'/);
   assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /!scripts\/test-suite\.mjs/);
 });
@@ -45,11 +75,10 @@ test('copied bundles run without the repository package source', (t) => {
     const result = spawnSync(process.execPath, [hook], {
       input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: 'cache-ok', cwd: destination }),
       encoding: 'utf8',
-      env: {
-        ...process.env, DO_NOT_TRACK: '1',
+      env: isolatedEnv(t, {
         SANDO_MODE: name === 'claude' ? 'apply' : 'observe',
         SANDO_METRICS_PATH: path.join(cache, `${name}.metrics.json`),
-      },
+      }),
     });
     assert.equal(result.status, 0, `${name}: ${result.stderr}`);
     const output = JSON.parse(result.stdout);
@@ -74,10 +103,10 @@ test('copied Claude bundle rewrites over-cap Bash output and writes an artifact 
       tool_response: { stdout: large, stderr: '', interrupted: false, isImage: false }, cwd: workspace,
     }),
     encoding: 'utf8',
-    env: {
-      ...process.env, HOME: cache, XDG_STATE_HOME: path.join(cache, 'state'), XDG_CONFIG_HOME: path.join(cache, 'config'),
-      CLAUDE_PROJECT_DIR: workspace, DO_NOT_TRACK: '1', SANDO_METRICS_PATH: path.join(cache, 'claude.metrics.json'),
-    },
+    env: isolatedEnv(t, {
+      HOME: cache, XDG_STATE_HOME: path.join(cache, 'state'), XDG_CONFIG_HOME: path.join(cache, 'config'),
+      CLAUDE_PROJECT_DIR: workspace, SANDO_METRICS_PATH: path.join(cache, 'claude.metrics.json'),
+    }),
   });
   assert.equal(result.status, 0, result.stderr);
   const output = JSON.parse(result.stdout);
@@ -106,13 +135,14 @@ test('copied bundles expose a standalone JSON metrics report launcher', (t) => {
       hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: 'reportable',
       cwd: destination, event_id: `${name}-event`, session_id: `${name}-session`,
     };
+    const hookEnv = isolatedEnv(t, { SANDO_MODE: 'observe', SANDO_METRICS_PATH: storagePath });
     const hook = spawnSync(process.execPath, [path.join(destination, hookRelative)], {
       input: JSON.stringify(event), encoding: 'utf8',
-      env: { ...process.env, DO_NOT_TRACK: '1', SANDO_MODE: 'observe', SANDO_METRICS_PATH: storagePath },
+      env: hookEnv,
     });
     assert.equal(hook.status, 0, `${name}: ${hook.stderr}`);
     const report = spawnSync(process.execPath, [path.join(destination, 'metrics.mjs'), '--json', '--path', storagePath], {
-      encoding: 'utf8', env: { ...process.env, DO_NOT_TRACK: '1', SANDO_METRICS_PATH: storagePath },
+      encoding: 'utf8', env: hookEnv,
     });
     assert.equal(report.status, 0, `${name}: ${report.stderr}`);
     const json = JSON.parse(report.stdout);
@@ -176,7 +206,7 @@ test('PostToolUse negative probes do not write public telemetry', (t) => {
     schema_version: 1, enabled: true, prompted_consent_version: 1, consent_version: 1,
     consented_at: '2026-08-25T00:00:00.000Z', endpoint: 'http://127.0.0.1:1/v1/logs',
   }));
-  const env = { ...process.env, DO_NOT_TRACK: '1', XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome };
+  const env = isolatedEnv(t, { XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome });
   const valid = spawnSync(process.execPath, [hook], {
     input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: 'ok', cwd: root }),
     encoding: 'utf8', env: { ...env, SANDO_MODE: 'observe' },
@@ -204,10 +234,9 @@ test('Claude apply bounds output when the artifact is over the admission limit',
       hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: 'secret=hidden\n' + 'x'.repeat(600), cwd,
     }),
     encoding: 'utf8',
-    env: {
-      ...process.env, DO_NOT_TRACK: '1',
+    env: isolatedEnv(t, {
       SANDO_POLICY: JSON.stringify({ mode: 'apply', maxInlineBytes: 256, maxArtifactBytes: 320, redact: true }),
-    },
+    }),
   });
   assert.equal(result.status, 0, result.stderr);
   const output = JSON.parse(result.stdout);
@@ -228,7 +257,7 @@ test('Claude apply preserves the shape of oversized Bash output', (t) => {
       tool_response: { stdout: 'secret=hidden\n' + 'x'.repeat(600), stderr: '', interrupted: false, isImage: false }, cwd,
     }),
     encoding: 'utf8',
-    env: { ...process.env, DO_NOT_TRACK: '1', SANDO_POLICY: JSON.stringify({ mode: 'apply', maxInlineBytes: 256, maxArtifactBytes: 320, redact: true }) },
+    env: isolatedEnv(t, { SANDO_POLICY: JSON.stringify({ mode: 'apply', maxInlineBytes: 256, maxArtifactBytes: 320, redact: true }) }),
   });
   assert.equal(result.status, 0, result.stderr);
   const output = JSON.parse(result.stdout).hookSpecificOutput.updatedToolOutput;
@@ -239,16 +268,15 @@ test('Claude apply preserves the shape of oversized Bash output', (t) => {
   assert.equal(output.stdout.includes('hidden'), false);
 });
 
-test('Codex fallback emits feedback and continue false, never a transparent rewrite', () => {
+test('Codex fallback emits feedback and continue false, never a transparent rewrite', (t) => {
   const hook = path.join(root, 'adapters/codex/sando/hooks/post-tool-use.mjs');
   const result = spawnSync(process.execPath, [hook], {
     input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: 'codex fallback', cwd: root }),
     encoding: 'utf8',
-    env: {
-      ...process.env, DO_NOT_TRACK: '1',
+    env: isolatedEnv(t, {
       SANDO_POLICY: JSON.stringify({ mode: 'apply' }),
       SANDO_CODEX_FALLBACK: 'feedback',
-    },
+    }),
   });
   assert.equal(result.status, 0, result.stderr);
   const output = JSON.parse(result.stdout);
@@ -261,6 +289,7 @@ test('Codex fallback emits feedback and continue false, never a transparent rewr
 test('MCP server exposes bounded read, grep, and sandboxed exec tools', async (t) => {
   const server = spawn(process.execPath, [path.join(root, 'plugins/sando/mcp/server.mjs')], {
     stdio: ['pipe', 'pipe', 'pipe'],
+    env: isolatedEnv(t),
   });
   t.after(() => server.kill());
   let buffer = '';

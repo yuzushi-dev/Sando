@@ -13,7 +13,36 @@ const HOOKS = [
   path.resolve(root, '../../../plugins/sando/hooks/pre-tool-use.mjs'),
 ];
 
-function invokePreToolUse(hook, cwd, env = {}) {
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-enforce-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  const cacheHome = path.join(sandbox, 'cache');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    XDG_CACHE_HOME: cacheHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
+function invokePreToolUse(t, hook, cwd, env = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-pretool-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  fs.mkdirSync(home, { recursive: true });
   return spawnSync(process.execPath, [hook], {
     cwd,
     input: JSON.stringify({
@@ -21,7 +50,16 @@ function invokePreToolUse(hook, cwd, env = {}) {
       tool_input: { command: 'rg -F -- needle fixture.txt' }, cwd,
     }),
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, ...env },
+    env: {
+      PATH: process.env.PATH,
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(sandbox, 'config'),
+      XDG_STATE_HOME: path.join(sandbox, 'state'),
+      XDG_DATA_HOME: path.join(sandbox, 'data'),
+      XDG_CACHE_HOME: path.join(sandbox, 'cache'),
+      DO_NOT_TRACK: '1',
+      ...env,
+    },
   });
 }
 
@@ -66,13 +104,13 @@ test('pre-hook preserves grep exit status and output through sando exec', (t) =>
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-codex-differential-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'HELLO\nabc\na.c\nfoobar\nfoo\n');
-  const env = {
+  const env = isolatedEnv(t, {
     PATH: process.env.PATH,
     SANDO_CLI_ROUTING: '1',
     SANDO_SHELL_WRAP: '1',
     SANDO_COVERAGE_PATH: path.join(cwd, 'coverage.json'),
     DO_NOT_TRACK: '1',
-  };
+  });
   const command = 'grep -i hello fixture.txt';
   const routed = runPreToolUse({ tool_name: 'Bash', tool_input: { command }, cwd }, env)
     .hookSpecificOutput.updatedInput.command;
@@ -147,7 +185,7 @@ test('PreToolUse transparently rewrites an eligible built-in to the local CLI', 
       tool_input: { command: 'cat -- fixture.txt' }, cwd,
     }),
     encoding: 'utf8',
-    env: { ...process.env, SANDO_SHELL_WRAP: '0', SANDO_CLI_ROUTING: '1', SANDO_COVERAGE_PATH: coveragePath },
+    env: isolatedEnv(t, { SANDO_SHELL_WRAP: '0', SANDO_CLI_ROUTING: '1', SANDO_COVERAGE_PATH: coveragePath }),
   });
 
   assert.equal(result.status, 0, result.stderr);
@@ -156,7 +194,7 @@ test('PreToolUse transparently rewrites an eligible built-in to the local CLI', 
   assert.match(output.hookSpecificOutput.updatedInput.command, /bin[\\/]sando/);
   assert.doesNotMatch(output.hookSpecificOutput.updatedInput.command, /MCP/);
   const routed = spawnSync('/bin/sh', ['-c', output.hookSpecificOutput.updatedInput.command], {
-    cwd, encoding: 'utf8', env: { ...process.env, SANDO_SHELL_WRAP: '0', SANDO_MODE: 'apply' },
+    cwd, encoding: 'utf8', env: isolatedEnv(t, { SANDO_SHELL_WRAP: '0', SANDO_MODE: 'apply' }),
   });
   assert.equal(routed.status, 0, routed.stderr);
   assert.match(routed.stdout, /needle/);
@@ -175,7 +213,7 @@ test('PreToolUse leaves eligible native rg and grep commands untouched by defaul
       tool_input: { command: 'rg -F -- needle fixture.txt' }, cwd,
     }),
     encoding: 'utf8',
-    env: { ...process.env, SANDO_CLI_ROUTING: '0', SANDO_SHELL_WRAP: '0' },
+    env: isolatedEnv(t, { SANDO_CLI_ROUTING: '0', SANDO_SHELL_WRAP: '0' }),
   });
 
   assert.equal(result.status, 0, result.stderr);
@@ -188,7 +226,7 @@ test('CLI routing is on without any environment being set', (t) => {
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'needle\n');
 
   for (const hook of HOOKS) {
-    const result = invokePreToolUse(hook, cwd, {});
+    const result = invokePreToolUse(t, hook, cwd, {});
     assert.equal(result.status, 0, `${hook}: ${result.stderr}`);
     const output = JSON.parse(result.stdout);
     assert.equal(output.hookSpecificOutput.permissionDecision, 'allow', hook);
@@ -204,7 +242,7 @@ test('a control experiment arm still bypasses CLI routing', (t) => {
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'needle\n');
 
   for (const hook of HOOKS) {
-    const result = invokePreToolUse(hook, cwd, { SANDO_EXPERIMENT: 'trial', SANDO_EXPERIMENT_ARM: 'control' });
+    const result = invokePreToolUse(t, hook, cwd, { SANDO_EXPERIMENT: 'trial', SANDO_EXPERIMENT_ARM: 'control' });
     assert.equal(result.status, 0, `${hook}: ${result.stderr}`);
     assert.deepEqual(JSON.parse(result.stdout), {}, hook);
   }
@@ -216,13 +254,13 @@ test('routing=0 wins over experiment metadata while routing=1 is redundant', (t)
   fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'needle\n');
 
   for (const hook of HOOKS) {
-    const disabled = invokePreToolUse(hook, cwd, {
+    const disabled = invokePreToolUse(t, hook, cwd, {
       SANDO_CLI_ROUTING: '0', SANDO_EXPERIMENT: 'trial', SANDO_EXPERIMENT_ARM: 'apply',
     });
     assert.equal(disabled.status, 0, `${hook}: ${disabled.stderr}`);
     assert.deepEqual(JSON.parse(disabled.stdout), {}, `${hook}: disabled`);
 
-    const enabled = invokePreToolUse(hook, cwd, {
+    const enabled = invokePreToolUse(t, hook, cwd, {
       SANDO_CLI_ROUTING: '1', SANDO_EXPERIMENT: 'trial', SANDO_EXPERIMENT_ARM: 'apply',
     });
     assert.equal(enabled.status, 0, `${hook}: ${enabled.stderr}`);
@@ -243,7 +281,7 @@ test('PreToolUse records an ambiguous shell command as bypass', (t) => {
       tool_input: { command: 'cat `which fixture.txt`' }, cwd,
     }),
     encoding: 'utf8',
-    env: { ...process.env, SANDO_SHELL_WRAP: '0', SANDO_COVERAGE_PATH: coveragePath },
+    env: isolatedEnv(t, { SANDO_SHELL_WRAP: '0', SANDO_COVERAGE_PATH: coveragePath }),
   });
 
   assert.equal(result.status, 0, result.stderr);
@@ -261,7 +299,7 @@ test('PreToolUse keeps an explicit control arm on the native path', (t) => {
     cwd,
     input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat -- fixture.txt' }, cwd }),
     encoding: 'utf8',
-    env: { ...process.env, SANDO_SHELL_WRAP: '0', SANDO_EXPERIMENT_ARM: 'control' },
+    env: isolatedEnv(t, { SANDO_SHELL_WRAP: '0', SANDO_EXPERIMENT_ARM: 'control' }),
   });
 
   assert.equal(result.status, 0, result.stderr);

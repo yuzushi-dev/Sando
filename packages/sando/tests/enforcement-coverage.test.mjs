@@ -430,24 +430,50 @@ function pick(result) {
   return { startLine: result.startLine, endLine: result.endLine };
 }
 
+function isolatedEnv(t, extra = {}) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-enforce-cov-env-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const home = path.join(sandbox, 'home');
+  const configHome = path.join(sandbox, 'config');
+  const stateHome = path.join(sandbox, 'state');
+  const dataHome = path.join(sandbox, 'data');
+  const cacheHome = path.join(sandbox, 'cache');
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_STATE_HOME: stateHome,
+    XDG_DATA_HOME: dataHome,
+    XDG_CACHE_HOME: cacheHome,
+    DO_NOT_TRACK: '1',
+    SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+    SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+    SANDO_PROVIDER_USAGE_PATH: path.join(stateHome, 'provider-usage.json'),
+    SANDO_ACTIVE_SESSION_PATH: path.join(stateHome, 'active-session.json'),
+    ...extra,
+  };
+}
+
 test('L1 bounds: a bounded read returns exactly the requested lines', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-bounds-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const env = isolatedEnv(t);
   const lines = Array.from({ length: 500 }, (_, index) => `line-${index + 1}`);
   fs.writeFileSync(path.join(cwd, 'sample.mjs'), `${lines.join('\n')}\n`);
 
-  const head = callMcpTool('sando_read', { path: 'sample.mjs', cwd, startLine: 1, endLine: 20 });
+  const head = callMcpTool('sando_read', { path: 'sample.mjs', cwd, startLine: 1, endLine: 20 }, env);
   assert.equal(head.inline, lines.slice(0, 20).join('\n'));
 
-  const middle = callMcpTool('sando_read', { path: 'sample.mjs', cwd, startLine: 30, endLine: 32 });
+  const middle = callMcpTool('sando_read', { path: 'sample.mjs', cwd, startLine: 30, endLine: 32 }, env);
   assert.equal(middle.inline, 'line-30\nline-31\nline-32');
 
   // An unbounded read of the same file still returns everything, so the bound is what narrows it.
-  const whole = callMcpTool('sando_read', { path: 'sample.mjs', cwd });
+  const whole = callMcpTool('sando_read', { path: 'sample.mjs', cwd }, env);
   assert.ok(whole.inline.length > head.inline.length * 10);
 
-  assert.throws(() => callMcpTool('sando_read', { path: 'sample.mjs', cwd, startLine: 0 }), /positive integer/);
-  assert.throws(() => callMcpTool('sando_read', { path: 'sample.mjs', cwd, startLine: 9, endLine: 2 }), /precede/);
+  assert.throws(() => callMcpTool('sando_read', { path: 'sample.mjs', cwd, startLine: 0 }, env), /positive integer/);
+  assert.throws(() => callMcpTool('sando_read', { path: 'sample.mjs', cwd, startLine: 9, endLine: 2 }, env), /precede/);
 });
 
 // ─── L3: wrapping whatever the selective routes refuse ──────────────────────

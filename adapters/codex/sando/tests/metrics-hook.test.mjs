@@ -31,6 +31,8 @@ for (const hook of hooks) {
       };
       await import(${JSON.stringify(pathToFileURL(hook).href)});
     `);
+    const home = path.join(directory, 'home');
+    fs.mkdirSync(home, { recursive: true });
     const result = spawnSync(process.execPath, [runner], {
       cwd: directory,
       input: JSON.stringify({
@@ -40,7 +42,12 @@ for (const hook of hooks) {
       encoding: 'utf8',
       env: {
         PATH: process.env.PATH,
+        HOME: home,
+        XDG_CONFIG_HOME: path.join(directory, 'config'),
+        XDG_STATE_HOME: path.join(directory, 'state'),
+        XDG_DATA_HOME: path.join(directory, 'data'),
         SANDO_METRICS_PATH: metricsPath,
+        SANDO_COVERAGE_PATH: path.join(directory, 'coverage.json'),
         DO_NOT_TRACK: '1',
       },
     });

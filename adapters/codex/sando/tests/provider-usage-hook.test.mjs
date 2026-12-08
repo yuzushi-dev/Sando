@@ -18,10 +18,14 @@ test('standalone Codex Stop hook records usage', (t) => {
     type: 'turn.completed', turn_id: 'turn-1', timestamp: '2026-08-24T10:00:00.000Z',
     usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
   })}\n`);
+  const home = path.join(directory, 'home');
+  fs.mkdirSync(home, { recursive: true });
   const result = spawnSync(process.execPath, [hook], {
     input: JSON.stringify({ hook_event_name: 'Stop', session_id: 's1', transcript_path: transcriptPath }),
     encoding: 'utf8', env: {
-      ...process.env, SANDO_PROVIDER_USAGE_PATH: storagePath,
+      ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(directory, 'config'),
+      XDG_STATE_HOME: path.join(directory, 'state'), XDG_DATA_HOME: path.join(directory, 'data'),
+      DO_NOT_TRACK: '1', SANDO_PROVIDER_USAGE_PATH: storagePath,
       SANDO_ACTIVE_SESSION_PATH: activePath, SANDO_CODEX_PANE_PID: '123', TMUX_PANE: '%1',
     },
   });

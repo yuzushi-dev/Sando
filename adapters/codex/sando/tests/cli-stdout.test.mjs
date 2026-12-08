@@ -14,10 +14,29 @@ function workspace() {
 }
 
 function runCli(args, cwd, policy) {
-  return spawnSync(process.execPath, [CLI, ...args], {
-    cwd, encoding: 'utf8',
-    env: { ...process.env, SANDO_MODE: 'apply', ...(policy ? { SANDO_POLICY: JSON.stringify(policy) } : {}) },
-  });
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sando-cli-stdout-env-'));
+  const home = path.join(sandbox, 'home');
+  const stateHome = path.join(sandbox, 'state');
+  fs.mkdirSync(home, { recursive: true });
+  try {
+    return spawnSync(process.execPath, [CLI, ...args], {
+      cwd, encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: home,
+        XDG_CONFIG_HOME: path.join(sandbox, 'config'),
+        XDG_STATE_HOME: stateHome,
+        XDG_DATA_HOME: path.join(sandbox, 'data'),
+        DO_NOT_TRACK: '1',
+        SANDO_METRICS_PATH: path.join(stateHome, 'metrics.json'),
+        SANDO_COVERAGE_PATH: path.join(stateHome, 'coverage.json'),
+        SANDO_MODE: 'apply',
+        ...(policy ? { SANDO_POLICY: JSON.stringify(policy) } : {}),
+      },
+    });
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
 }
 
 // `cat f` is rewritten to `sando read -- f` on Codex, so stdout is read as the file's own
